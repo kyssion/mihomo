@@ -160,6 +160,7 @@ func New(opts Options) (*Manager, error) {
 			log.Warnln("[ConfigSource] save default service config failed: %s", err.Error())
 		} else {
 			m.serviceFromFile = true
+			log.Infoln("[ConfigSource] created default service config: %s", servicePath)
 		}
 	}
 	return m, nil

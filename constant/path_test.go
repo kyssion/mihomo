@@ -1,9 +1,27 @@
 package constant
 
 import (
-	"github.com/stretchr/testify/assert"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
+
+func TestDefaultHomeDirBesideExecutable(t *testing.T) {
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	if resolved, resolveErr := filepath.EvalSymlinks(exe); resolveErr == nil {
+		exe = resolved
+	}
+	exe, err = filepath.Abs(exe)
+	assert.NoError(t, err)
+
+	want := filepath.Join(filepath.Dir(exe), DefaultConfigDirName)
+	assert.Equal(t, want, DefaultHomeDir())
+	assert.Equal(t, want, Path.HomeDir())
+	assert.Equal(t, DefaultConfigDirName, filepath.Base(want))
+}
 
 func TestPath(t *testing.T) {
 	assert.False(t, (&path{}).IsSafePath("/usr/share/metacubexd/"))

@@ -14,7 +14,7 @@
 - **DNS**：通过内核 DNS 解析器查询 A/AAAA/CNAME/MX/TXT 等记录，清空 DNS 与 Fake-IP 缓存
 - **配置**：基本运行参数、内嵌 SS/VMess、局域网访问控制、TUN 模式完整配置（协议栈、路由、DNS、过滤等）、TUIC 服务端、持久化 Storage 管理、指定路径重载、粘贴 YAML 应用、更新 Geo、重启内核与调试接口（pprof / GC）
 
-> 配置分为两层：`<home>/service.yaml` 保存核心/服务配置（控制面、secret、前端地址、配置源等，本地拥有且优先），Clash YAML 可由本地文件或远程订阅 URL 加载；远程 YAML 中的服务级字段会被忽略。详见项目根目录 `README.md`。
+> 配置分为两层：`<home>/service.yaml` 保存核心/服务配置（控制面、secret、前端地址、配置源等，本地拥有且优先），Clash YAML 可由本地文件或远程订阅 URL 加载；远程 YAML 中的服务级字段会被忽略。默认 `<home>` 为可执行文件同目录下的 `mihomo_config`，首次启动会自动创建该目录并生成默认配置文件。详见项目根目录 `README.md`。
 
 支持深色/浅色主题、移动端自适应布局、API secret 登录与自动重连。
 

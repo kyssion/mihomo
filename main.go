@@ -141,6 +141,7 @@ func main() {
 		}
 		C.SetHomeDir(homeDir)
 	}
+	log.Infoln("Configuration directory: %s", C.Path.HomeDir())
 
 	if geodataMode {
 		geodata.SetGeodataMode(true)

@@ -21,23 +21,18 @@ var (
 	BundleMRSName = "BundleMRS.7z"
 )
 
-// Path is used to get the configuration path
-//
-// on Unix systems, `$HOME/.config/mihomo`.
-// on Windows, `%USERPROFILE%/.config/mihomo`.
-var Path = func() *path {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		homeDir, _ = os.Getwd()
-	}
-	allowUnsafePath, _ := strconv.ParseBool(os.Getenv("SKIP_SAFE_PATH_CHECK"))
-	homeDir = P.Join(homeDir, ".config", Name)
+// DefaultConfigDirName is the name of the default directory created next to
+// the executable for configuration and runtime data.
+const DefaultConfigDirName = "mihomo_config"
 
-	if _, err = os.Stat(homeDir); err != nil {
-		if configHome, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
-			homeDir = P.Join(configHome, Name)
-		}
-	}
+// Path is used to get the configuration path.
+//
+// By default configuration and runtime files are stored in
+// `<executable directory>/mihomo_config`. Use `-d` / `CLASH_HOME_DIR` to
+// override the directory.
+var Path = func() *path {
+	allowUnsafePath, _ := strconv.ParseBool(os.Getenv("SKIP_SAFE_PATH_CHECK"))
+	homeDir := DefaultHomeDir()
 
 	var safePaths []string
 	for _, safePath := range filepath.SplitList(os.Getenv("SAFE_PATHS")) {
@@ -50,6 +45,33 @@ var Path = func() *path {
 
 	return &path{homeDir: homeDir, configFile: "clash-config.yaml", allowUnsafePath: allowUnsafePath, safePaths: safePaths}
 }()
+
+// DefaultHomeDir returns `<executable directory>/mihomo_config`.
+// It falls back to `<working directory>/mihomo_config` if the executable path
+// cannot be determined.
+func DefaultHomeDir() string {
+	if exePath, err := executablePath(); err == nil && exePath != "" {
+		return filepath.Join(filepath.Dir(exePath), DefaultConfigDirName)
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		return filepath.Join(wd, DefaultConfigDirName)
+	}
+	return DefaultConfigDirName
+}
+
+func executablePath() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(exePath); resolveErr == nil {
+		exePath = resolved
+	}
+	if abs, absErr := filepath.Abs(exePath); absErr == nil {
+		exePath = abs
+	}
+	return exePath, nil
+}
 
 type path struct {
 	homeDir         string
@@ -233,10 +255,9 @@ func (p *path) GetAssetLocation(file string) string {
 }
 
 func (p *path) GetExecutableFullPath() string {
-	exePath, err := os.Executable()
+	exePath, err := executablePath()
 	if err != nil {
 		return "mihomo"
 	}
-	res, _ := filepath.EvalSymlinks(exePath)
-	return res
+	return exePath
 }

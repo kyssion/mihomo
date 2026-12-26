@@ -32,4 +32,5 @@ web/.vite/
 *.tsbuildinfo
 config.yaml
 clash-config.yaml
+mihomo_config/
 /dist/
