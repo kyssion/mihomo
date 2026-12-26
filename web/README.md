@@ -27,7 +27,25 @@ http://<external-controller>/ui/
 - 配置 `external-ui` 后会覆盖为指定的外部静态目录
 - 如果配置了 `secret`，打开页面后输入相同的 secret 即可
 
-## 开发
+## 开发（前后端分开运行调试）
+
+后端单独运行：
+
+```bash
+./scripts/dev-backend.sh -d ./dev-data -f ./dev-data/clash-config.yaml
+# Windows PowerShell:
+.\scripts\dev-backend.ps1 -HomeDir .\dev-data -ConfigFile .\dev-data\clash-config.yaml
+```
+
+前端单独运行 Vite 开发服务器：
+
+```bash
+./scripts/dev-frontend.sh
+# Windows PowerShell:
+.\scripts\dev-frontend.ps1
+```
+
+也可以手动执行：
 
 ```bash
 cd web
@@ -38,28 +56,33 @@ pnpm dev
 开发服务器运行在 `http://localhost:5173/ui/`，并将 API 请求代理到 `http://127.0.0.1:9090`。可通过环境变量调整目标：
 
 ```bash
-MIHOMO_API_TARGET=http://127.0.0.1:19093 pnpm dev
+MIHOMO_API_TARGET=http://127.0.0.1:19093 ./scripts/dev-frontend.sh
 ```
 
-## 构建
+## 构建与打包（前端 + 内核单一二进制）
 
-推荐在项目根目录直接执行：
+在项目根目录执行对应平台的脚本：
 
 ```bash
-make build
+./scripts/build-macos.sh                   # macOS
+./scripts/build-linux.sh                   # Linux
+.\scripts\build-windows.ps1                # Windows PowerShell
+scripts\build-windows.cmd                  # Windows cmd.exe
 ```
 
-该命令会自动完成 `pnpm install --frozen-lockfile`、`pnpm build`，再把前端产物和 Go 内核一起编译成单个自包含二进制 `bin/mihomo`，运行时不需要额外携带前端文件：
+脚本会自动完成 `pnpm install --frozen-lockfile`、`pnpm build`，把 `hub/route/webui/dist` 通过 `go:embed` 嵌入 Go 内核，跨平台编译并打包到 `dist/`：
+
+```text
+dist/mihomo-<os>-<arch>[.exe]               # 可直接运行的原始二进制
+dist/mihomo-<os>-<arch>-<version>.gz|zip    # 发布压缩包
+```
+
+常用参数：`--archs amd64,arm64`（默认）、`--out dist`、`--skip-frontend`、`--version`、`--tags`。例如：
 
 ```bash
-./bin/mihomo -d <配置目录> -f <配置文件>
+./scripts/build-macos.sh --archs amd64,arm64
+./scripts/build-linux.sh --archs amd64,arm64,armv7
+.\scripts\build-windows.ps1 -Archs amd64,arm64
 ```
 
-也可以单独构建前端：
-
-```bash
-cd web
-pnpm build
-```
-
-构建产物输出到 `hub/route/webui/dist`，由 `hub/route/webui/embed.go` 通过 `go:embed` 嵌入 Go 二进制；随后执行 `go build` 或 `make build` 即可包含最新前端。也可以使用 `go generate ./hub/route/webui` 只刷新嵌入产物。
+构建产物输出到 `hub/route/webui/dist`，由 `hub/route/webui/embed.go` 通过 `go:embed` 嵌入 Go 二进制，运行时不需要额外携带前端文件。也可以单独刷新嵌入产物：`go generate ./hub/route/webui`。

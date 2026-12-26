@@ -56,16 +56,70 @@ Requirements:
 - [Go 1.20 or newer](https://go.dev/dl/)
 - [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/) (only needed to rebuild the embedded web console)
 
-Build a single self-contained binary with the web console bundled in:
+Build and package a single self-contained binary with the web console bundled in:
 
 ```shell
 git clone https://github.com/MetaCubeX/mihomo.git
 cd mihomo && go mod download
-make build   # automatically runs pnpm install + pnpm build, then embeds the UI into bin/mihomo
-./bin/mihomo -d ./config-dir -f ./clash-config.yaml
+
+# macOS
+./scripts/build-macos.sh
+# Linux
+./scripts/build-linux.sh
+# Windows (PowerShell)
+.\scripts\build-windows.ps1
+# or from cmd.exe
+scripts\build-windows.cmd
 ```
 
-The build embeds the web frontend from `hub/route/webui/dist` using `go:embed`, so the resulting binary serves both the API and the console at `http://<external-controller>/ui/` without any extra files at runtime. Prebuilt assets are kept in the repository, so a plain `go build` also includes the console; after changing files under `web/`, run `make web` (or `make build`) to refresh them.
+Each script builds the web console (`pnpm install --frozen-lockfile` + `pnpm build`), embeds it from `hub/route/webui/dist` via `go:embed`, cross-compiles the target platform binaries, and writes both raw binaries and compressed archives into `dist/`:
+
+```text
+dist/mihomo-darwin-amd64               dist/mihomo-darwin-amd64-<version>.gz
+dist/mihomo-darwin-arm64               dist/mihomo-darwin-arm64-<version>.gz
+dist/mihomo-linux-amd64                dist/mihomo-linux-amd64-<version>.gz
+dist/mihomo-linux-arm64                dist/mihomo-linux-arm64-<version>.gz
+dist/mihomo-windows-amd64.exe          dist/mihomo-windows-amd64-<version>.zip
+dist/mihomo-windows-arm64.exe          dist/mihomo-windows-arm64-<version>.zip
+```
+
+Run the resulting binary directly; no external frontend files are needed:
+
+```shell
+./dist/mihomo-darwin-arm64 -d ./config-dir -f ./clash-config.yaml
+```
+
+Common options (scripts forward them to `scripts/buildtool`):
+
+```shell
+./scripts/build-macos.sh --archs amd64,arm64 --out dist
+./scripts/build-linux.sh --archs amd64,arm64,armv7 --skip-frontend
+.\scripts\build-windows.ps1 -Archs amd64,arm64 -SkipFrontend
+```
+
+Default architectures are `amd64,arm64`. `--skip-frontend` reuses the existing `hub/route/webui/dist`; after changing files under `web/`, run any build script (or `go generate ./hub/route/webui`) to refresh them.
+
+### Run frontend and backend separately for debugging
+
+Backend (Go, with gvisor support):
+
+```shell
+./scripts/dev-backend.sh -d ./dev-data -f ./dev-data/clash-config.yaml
+# Windows:
+.\scripts\dev-backend.ps1 -HomeDir .\dev-data -ConfigFile .\dev-data\clash-config.yaml
+```
+
+Frontend (Vite dev server with hot reload; proxies API requests to `MIHOMO_API_TARGET`, default `http://127.0.0.1:9090`):
+
+```shell
+./scripts/dev-frontend.sh
+# Windows:
+.\scripts\dev-frontend.ps1
+# custom API target:
+MIHOMO_API_TARGET=http://127.0.0.1:19093 ./scripts/dev-frontend.sh
+```
+
+Then open `http://localhost:5173/ui/`. The frontend and backend processes can be started, stopped, and debugged independently.
 
 Set go proxy if a connection to GitHub is not possible:
 
@@ -73,7 +127,7 @@ Set go proxy if a connection to GitHub is not possible:
 go env -w GOPROXY=https://goproxy.io,direct
 ```
 
-Build with gvisor tun stack (already enabled by `make build`; for raw go build):
+Build with gvisor tun stack (already enabled by the build scripts; for raw go build):
 
 ```shell
 go build -tags with_gvisor

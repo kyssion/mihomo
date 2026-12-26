@@ -32,3 +32,4 @@ web/.vite/
 *.tsbuildinfo
 config.yaml
 clash-config.yaml
+/dist/
