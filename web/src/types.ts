@@ -340,6 +340,12 @@ export interface ServiceResponse {
   'restart-required': boolean;
 }
 
+export interface StorageEntry {
+  key: string;
+  size: number;
+  updatedAt: string;
+}
+
 export interface ConfigSourcesResponse {
   active: string;
   current: string;

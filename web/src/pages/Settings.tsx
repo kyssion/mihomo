@@ -1,6 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Bug,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   CloudUpload,
@@ -8,6 +10,7 @@ import {
   FileCode2,
   Globe2,
   HardDrive,
+  Info,
   Power,
   RefreshCw,
   RotateCcw,
@@ -17,11 +20,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { splitLines } from '../lib/format';
-import { useLocalStorage } from '../lib/hooks';
+import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, Field, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
-import type { LogLevel, Mode, TuicServerConfig } from '../types';
+import type { LogLevel, Mode, ServiceResponse, StorageEntry, TuicServerConfig } from '../types';
 
 interface GeneralForm {
   mode: Mode;
@@ -149,10 +151,17 @@ export function SettingsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [showFileReload, setShowFileReload] = useState(false);
+  const [serviceInfo, setServiceInfo] = useState<ServiceResponse | null>(null);
+  const [yamlValidating, setYamlValidating] = useState(false);
+  const [yamlValidation, setYamlValidation] = useState<{ ok: boolean; message: string } | null>(null);
 
-  const [storageKey, setStorageKey] = useLocalStorage<string>('mihomo.storageKey', '');
+  const [storageKey, setStorageKey] = useState('');
   const [storageValue, setStorageValue] = useState('');
-  const [storageKeys, setStorageKeys] = useLocalStorage<string[]>('mihomo.storageKeys', []);
+  const [storageEntries, setStorageEntries] = useState<StorageEntry[]>([]);
+  const [storageListLoading, setStorageListLoading] = useState(true);
+  const [storageListError, setStorageListError] = useState<string | null>(null);
+  const [storageDeleteTarget, setStorageDeleteTarget] = useState<string | null>(null);
 
   useEffect(() => {
     if (!config) return;
@@ -399,11 +408,37 @@ export function SettingsPage() {
 
   const forceQuery = forceReload ? '?force=true' : '';
 
+  const reloadCurrentSource = () => {
+    void doJob('reload-source', '当前配置源已重新加载', async () => {
+      await api.post('/configs/reset');
+      await refreshConfig();
+    });
+  };
+
   const reloadConfigFile = () => {
-    void doJob('reload', '配置文件已重新加载', async () => {
+    void doJob('reload', '已从指定 YAML 文件加载配置', async () => {
       await api.put(`/configs${forceQuery}`, { path: reloadPath.trim() });
       await refreshConfig();
     });
+  };
+
+  const validateYaml = async () => {
+    if (!yaml.trim()) {
+      toast('请先粘贴 YAML 配置内容', 'error');
+      return;
+    }
+    setYamlValidating(true);
+    setYamlValidation(null);
+    try {
+      await api.post('/configs/validate', { payload: yaml });
+      setYamlValidation({ ok: true, message: 'YAML 校验通过，可以应用到运行中的内核' });
+    } catch (err) {
+      const message = (err as Error).message || 'YAML 校验失败';
+      setYamlValidation({ ok: false, message });
+      toast(message, 'error');
+    } finally {
+      setYamlValidating(false);
+    }
   };
 
   const applyYaml = () => {
@@ -411,9 +446,10 @@ export function SettingsPage() {
       toast('请先粘贴 YAML 配置内容', 'error');
       return;
     }
-    void doJob('yaml', '配置已应用', async () => {
+    void doJob('yaml', 'YAML 配置已临时应用（未保存到磁盘）', async () => {
       await api.put(`/configs${forceQuery}`, { payload: yaml });
       setYaml('');
+      setYamlValidation(null);
       setShowYaml(false);
       await refreshConfig();
     });
@@ -426,32 +462,58 @@ export function SettingsPage() {
 
   const restoreConfig = () => {
     setConfirmRestore(false);
-    void doJob('restore', '已还原为当前配置源配置', async () => {
+    void doJob('restore', '已重新加载当前配置源并保留本地设置', async () => {
       await api.post('/configs/reset');
       await refreshConfig();
     });
   };
 
-  const addStorageKey = (key: string) => {
-    setStorageKeys([key, ...storageKeys.filter((item) => item !== key)].slice(0, 12));
+  const refreshStorageEntries = async (showLoading = false) => {
+    if (showLoading) setStorageListLoading(true);
+    try {
+      const res = await api.get<{ entries: StorageEntry[] }>('/storage');
+      setStorageEntries(res?.entries ?? []);
+      setStorageListError(null);
+    } catch (err) {
+      setStorageListError((err as Error).message || '读取存储列表失败');
+    } finally {
+      setStorageListLoading(false);
+    }
   };
 
-  const loadStorage = async () => {
-    const key = storageKey.trim();
-    if (!key) {
+  const fetchStorageValue = async (key: string, silent = false) => {
+    const trimmed = key.trim();
+    if (!trimmed) {
       toast('请输入存储键名', 'error');
       return;
     }
     setBusy('storage-get');
     try {
-      const value = await api.get<unknown>(`/storage/${encodeURIComponent(key)}`);
-      setStorageValue(value === null || value === undefined ? '' : JSON.stringify(value, null, 2));
-      addStorageKey(key);
-      toast(value === null || value === undefined ? '该键不存在或为空' : '读取成功', value === null ? 'info' : 'success');
+      const value = await api.get<unknown>(`/storage/${encodeURIComponent(trimmed)}`);
+      if (value === null || value === undefined) {
+        setStorageValue('');
+        if (!silent) toast('该键不存在或为空，可以直接编辑后保存创建', 'info');
+      } else {
+        setStorageValue(JSON.stringify(value, null, 2));
+        if (!silent) toast('已读取键值', 'success');
+      }
     } catch (err) {
       toast((err as Error).message || '读取失败', 'error');
     } finally {
       setBusy(null);
+    }
+  };
+
+  const selectStorageEntry = async (key: string) => {
+    setStorageKey(key);
+    await fetchStorageValue(key, true);
+  };
+
+  const formatStorageValue = () => {
+    try {
+      setStorageValue(JSON.stringify(JSON.parse(storageValue), null, 2));
+    } catch (err) {
+      toast(`无法格式化：${(err as Error).message}`, 'error');
     }
   };
 
@@ -461,18 +523,25 @@ export function SettingsPage() {
       toast('请输入存储键名', 'error');
       return;
     }
+    if (new TextEncoder().encode(key).length > 64) {
+      toast('存储键名不能超过 64 字节', 'error');
+      return;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(storageValue);
-    } catch {
-      toast('存储值必须是合法的 JSON 格式', 'error');
+    } catch (err) {
+      toast(`存储值必须是合法的 JSON：${(err as Error).message}`, 'error');
       return;
     }
+    const existed = storageEntries.some((entry) => entry.key === key);
     setBusy('storage-put');
     try {
       await api.put(`/storage/${encodeURIComponent(key)}`, parsed);
-      addStorageKey(key);
-      toast('存储已保存', 'success');
+      setStorageKey(key);
+      setStorageValue(JSON.stringify(parsed, null, 2));
+      await refreshStorageEntries();
+      toast(existed ? `键值 ${key} 已更新` : `键值 ${key} 已创建`, 'success');
     } catch (err) {
       toast((err as Error).message || '保存失败', 'error');
     } finally {
@@ -481,23 +550,53 @@ export function SettingsPage() {
   };
 
   const deleteStorage = async () => {
-    const key = storageKey.trim();
-    if (!key) {
-      toast('请输入存储键名', 'error');
-      return;
-    }
+    const key = storageDeleteTarget;
+    if (!key) return;
+    setStorageDeleteTarget(null);
     setBusy('storage-del');
     try {
       await api.delete(`/storage/${encodeURIComponent(key)}`);
-      setStorageValue('');
-      setStorageKeys(storageKeys.filter((item) => item !== key));
-      toast('存储已删除', 'success');
+      if (storageKey.trim() === key) {
+        setStorageKey('');
+        setStorageValue('');
+      }
+      await refreshStorageEntries();
+      toast(`键值 ${key} 已删除`, 'success');
     } catch (err) {
       toast((err as Error).message || '删除失败', 'error');
     } finally {
       setBusy(null);
     }
   };
+
+  useEffect(() => {
+    void api
+      .get<ServiceResponse>('/service')
+      .then(setServiceInfo)
+      .catch(() => {});
+    void refreshStorageEntries(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const storageKeyTrimmed = storageKey.trim();
+  const storageKeyBytes = new TextEncoder().encode(storageKeyTrimmed).length;
+  const storageKeyValid = storageKeyTrimmed.length > 0 && storageKeyBytes <= 64;
+  const storageKeyExists = storageEntries.some((entry) => entry.key === storageKeyTrimmed);
+  const storageValidation = useMemo(() => {
+    if (!storageValue.trim()) return { valid: false, message: '请输入 JSON 内容' };
+    try {
+      JSON.parse(storageValue);
+      return { valid: true, message: 'JSON 格式正确' };
+    } catch (err) {
+      return { valid: false, message: (err as Error).message };
+    }
+  }, [storageValue]);
+
+  const activeSource = serviceInfo?.sources?.find((src) => src.name === serviceInfo.active) ?? null;
+  const activeSourceLocation = activeSource?.type === 'remote' ? maskURL(activeSource.url) : activeSource?.path || '';
+  const activeSourceLabel = serviceInfo?.explicit
+    ? 'CLI 显式配置（-f / -config / stdin）'
+    : activeSource?.name || serviceInfo?.active || serviceInfo?.current || '—';
 
   if (configLoading && !config) {
     return (
@@ -1216,60 +1315,171 @@ export function SettingsPage() {
             <HardDrive size={18} /> 持久化存储 (Storage)
           </span>
         }
-        subtitle="读写内核缓存数据库中的自定义 JSON 键值（GET/PUT/DELETE /storage/{key}）"
+        subtitle="保存在本机 cache.db 中的自定义 JSON 键值；仅本机使用，不会同步到远程，也不是 Clash 配置入口"
+        actions={
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={busy !== null}
+            onClick={() => void refreshStorageEntries(true)}
+          >
+            {storageListLoading ? <Spinner size={14} /> : <RefreshCw size={14} />}
+            刷新列表
+          </button>
+        }
       >
-        <div className="storage-panel">
-          <div className="storage-toolbar">
-            <div className="field storage-key-field">
-              <span className="field-label">键名</span>
-              <input
-                className="input mono"
-                list="mihomo-storage-keys"
-                value={storageKey}
-                onChange={(event) => setStorageKey(event.target.value)}
-                placeholder="例如 my-config"
-              />
-              <datalist id="mihomo-storage-keys">
-                {storageKeys.map((key) => (
-                  <option key={key} value={key} />
-                ))}
-              </datalist>
+        <div className="storage-info-box">
+          <Info size={16} />
+          <div>
+            <strong>这是什么？</strong>
+            <p>
+              用于插件或脚本保存少量自定义 JSON 数据（例如状态、偏好设置）。代理节点选择、Fake-IP、ETag 等内核自动缓存不在这里显示。
+              修改 Clash 代理、规则、端口等请使用「配置源」或上方设置。键名 1-64 字节，值必须是合法 JSON，单值不超过 1MB。
+            </p>
+          </div>
+        </div>
+        <div className="storage-layout">
+          <div className="storage-list-panel">
+            <div className="storage-list-head">
+              <strong>已有键值</strong>
+              <span className="muted">{storageEntries.length} 项</span>
             </div>
-            <div className="storage-actions">
-              <button type="button" className="btn btn-secondary" disabled={busy !== null} onClick={() => void loadStorage()}>
-                {busy === 'storage-get' ? <Spinner size={14} /> : <Database size={14} />}
-                读取
-              </button>
-              <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void saveStorage()}>
-                {busy === 'storage-put' ? <Spinner size={14} /> : <Save size={14} />}
-                保存 JSON
-              </button>
-              <button type="button" className="btn btn-danger-ghost" disabled={busy !== null} onClick={() => void deleteStorage()}>
-                {busy === 'storage-del' ? <Spinner size={14} /> : <Trash2 size={14} />}
-                删除
-              </button>
+            {storageListLoading ? (
+              <div className="storage-list-state">
+                <Spinner size={15} /> 正在读取存储列表…
+              </div>
+            ) : storageListError ? (
+              <div className="storage-list-state storage-list-error">
+                <AlertTriangle size={15} /> {storageListError}
+              </div>
+            ) : storageEntries.length === 0 ? (
+              <div className="storage-list-state">
+                <span className="muted">暂无存储内容，可在右侧创建第一个键值。</span>
+              </div>
+            ) : (
+              <div className="storage-entry-list">
+                {storageEntries.map((entry) => (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    className={classNames('storage-entry', storageKeyTrimmed === entry.key && 'active')}
+                    onClick={() => void selectStorageEntry(entry.key)}
+                    title={hasRealTime(entry.updatedAt) ? `更新于 ${formatDateTime(entry.updatedAt)}` : entry.key}
+                  >
+                    <span className="storage-entry-key mono">{entry.key}</span>
+                    <span className="storage-entry-meta">
+                      {formatBytes(entry.size)} · {hasRealTime(entry.updatedAt) ? formatRelative(entry.updatedAt) : '—'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="storage-editor-panel">
+            <div className="storage-toolbar">
+              <div className="field storage-key-field">
+                <span className="field-label">
+                  键名
+                  <span className={classNames('storage-key-meter', storageKeyTrimmed && !storageKeyValid && 'over')}>
+                    {storageKeyBytes}/64 字节
+                  </span>
+                </span>
+                <input
+                  className="input mono"
+                  value={storageKey}
+                  onChange={(event) => setStorageKey(event.target.value)}
+                  placeholder="例如 my-plugin-config"
+                />
+              </div>
+              <div className="storage-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy !== null || !storageKeyTrimmed}
+                  onClick={() => void fetchStorageValue(storageKey)}
+                >
+                  {busy === 'storage-get' ? <Spinner size={14} /> : <Database size={14} />}
+                  读取
+                </button>
+                {storageKeyExists && (
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => setStorageDeleteTarget(storageKeyTrimmed)}
+                  >
+                    <Trash2 size={14} /> 删除该键
+                  </button>
+                )}
+              </div>
+            </div>
+            <Field
+              label={storageKeyExists ? `编辑已有键值：${storageKeyTrimmed}` : 'JSON 值'}
+              hint="支持对象、数组、字符串、数字等；必须是合法 JSON，保存后立即写入本地 cache.db"
+            >
+              <textarea
+                className="textarea code-textarea"
+                rows={11}
+                value={storageValue}
+                onChange={(event) => setStorageValue(event.target.value)}
+                placeholder={'{\n  "enabled": true,\n  "note": "示例数据"\n}'}
+                spellCheck={false}
+              />
+            </Field>
+            <div className="storage-editor-footer">
+              <span
+                className={classNames(
+                  'storage-validation',
+                  storageValue.trim() ? (storageValidation.valid ? 'ok' : 'invalid') : 'muted',
+                )}
+              >
+                {storageValue.trim() ? (
+                  storageValidation.valid ? (
+                    <>
+                      <CheckCircle2 size={14} /> {storageValidation.message}
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle size={14} /> {storageValidation.message}
+                    </>
+                  )
+                ) : (
+                  '输入合法 JSON 后可保存'
+                )}
+              </span>
+              <div className="storage-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy !== null || !storageValidation.valid}
+                  onClick={formatStorageValue}
+                >
+                  <FileCode2 size={14} /> 格式化
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setStorageKey('');
+                    setStorageValue('');
+                  }}
+                >
+                  新建 / 清空
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy !== null || !storageKeyValid || !storageValidation.valid}
+                  onClick={() => void saveStorage()}
+                >
+                  {busy === 'storage-put' ? <Spinner size={14} /> : <Save size={14} />}
+                  {storageKeyExists ? '更新键值' : '保存为新键'}
+                </button>
+              </div>
             </div>
           </div>
-          <Field label="JSON 值" hint="必须是合法的 JSON（支持对象、数组、字符串、数字等），内容不超过 1MB">
-            <textarea
-              className="textarea code-textarea"
-              rows={8}
-              value={storageValue}
-              onChange={(event) => setStorageValue(event.target.value)}
-              placeholder={'{\n  "hello": "mihomo"\n}'}
-              spellCheck={false}
-            />
-          </Field>
-          {storageKeys.length > 0 && (
-            <div className="storage-recent">
-              <span className="muted">最近使用：</span>
-              {storageKeys.map((key) => (
-                <button key={key} type="button" className="chip-btn mono" onClick={() => setStorageKey(key)}>
-                  {key}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </Card>
 
@@ -1279,41 +1489,115 @@ export function SettingsPage() {
             <FileCode2 size={18} /> 配置文件与维护
           </span>
         }
-        subtitle="完整配置重载、YAML 应用与内核维护操作"
+        subtitle="查看当前配置位置、重新加载配置源，以及内核维护操作"
       >
+        <div className="config-location-panel">
+          <div className="config-location-grid">
+            <div className="config-location-item">
+              <span>当前配置源</span>
+              <strong>{activeSourceLabel}</strong>
+              {activeSourceLocation && (
+                <span className="mono config-location-target" title={activeSourceLocation}>
+                  {activeSourceLocation}
+                </span>
+              )}
+            </div>
+            <div className="config-location-item">
+              <span>本地 Clash 配置</span>
+              <strong className="mono" title={serviceInfo?.['default-local']}>
+                {serviceInfo?.['default-local'] || '—'}
+              </strong>
+            </div>
+            <div className="config-location-item">
+              <span>服务配置 (service.yaml)</span>
+              <strong className="mono" title={serviceInfo?.['service-path']}>
+                {serviceInfo?.['service-path'] || '—'}
+              </strong>
+            </div>
+            <div className="config-location-item">
+              <span>配置目录</span>
+              <strong className="mono" title={serviceInfo?.['home-dir']}>
+                {serviceInfo?.['home-dir'] || '—'}
+              </strong>
+            </div>
+          </div>
+        </div>
+
         <div className="maintenance-list">
-          <div className="maintenance-row maintenance-row-block">
-            <div className="maintenance-row-head">
-              <div>
-                <strong>重新加载配置文件</strong>
-                <p className="muted">调用 PUT /configs 从指定配置文件路径重新解析并应用（等价于发送 SIGHUP）。</p>
-              </div>
-              <button type="button" className="btn btn-secondary" onClick={reloadConfigFile} disabled={busy !== null}>
-                {busy === 'reload' ? <Spinner /> : <RotateCcw size={15} />}
-                重新加载
-              </button>
+          <div className="maintenance-row">
+            <div>
+              <strong>重新加载当前配置源</strong>
+              <p className="muted">
+                重新读取当前生效的本地或远程配置源，并按本地 service.yaml 中的客户端设置重新应用；不会重启控制面，本地保存的设置仍然优先。
+              </p>
             </div>
-            <div className="reload-row">
-              <input
-                className="input mono"
-                value={reloadPath}
-                onChange={(event) => setReloadPath(event.target.value)}
-                placeholder="配置文件绝对路径（留空使用默认路径）"
-              />
-              <label className="check-row">
-                <input type="checkbox" checked={forceReload} onChange={(event) => setForceReload(event.target.checked)} />
-                <span>强制重建监听 (force)</span>
-              </label>
-            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={reloadCurrentSource}
+              disabled={busy !== null}
+            >
+              {busy === 'reload-source' ? <Spinner /> : <RotateCcw size={15} />}
+              重新加载配置源
+            </button>
           </div>
 
           <div className="maintenance-row maintenance-row-block">
             <div className="maintenance-row-head">
               <div>
-                <strong>粘贴并应用 YAML 配置</strong>
-                <p className="muted">直接通过 API 提交一份完整配置文件内容，适合快速切换或临时调试。注意：应用后可能重建监听端口与控制器连接。</p>
+                <strong>从指定 YAML 文件加载（高级）</strong>
+                <p className="muted">
+                  从配置目录或 SAFE_PATHS 允许的路径读取完整 Clash YAML 并临时应用；不会保存到磁盘，本地 service.yaml 设置仍然优先。
+                </p>
               </div>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowYaml((v) => !v)}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowFileReload((v) => !v)}>
+                {showFileReload ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                {showFileReload ? '收起' : '展开'}
+              </button>
+            </div>
+            {showFileReload && (
+              <div className="reload-panel">
+                <div className="reload-row">
+                  <input
+                    className="input mono"
+                    value={reloadPath}
+                    onChange={(event) => setReloadPath(event.target.value)}
+                    placeholder={`留空加载默认文件：${serviceInfo?.['default-local'] || 'mihomo_config/clash-config.yaml'}`}
+                  />
+                </div>
+                <div className="reload-options">
+                  <label className="check-row">
+                    <input type="checkbox" checked={forceReload} onChange={(event) => setForceReload(event.target.checked)} />
+                    <span>强制重建监听 (force)</span>
+                  </label>
+                  <span className="muted">即使监听地址未变化也重新创建端口 / TUN，通常无需勾选。</span>
+                </div>
+                <div className="form-actions">
+                  <button type="button" className="btn btn-secondary" onClick={reloadConfigFile} disabled={busy !== null}>
+                    {busy === 'reload' ? <Spinner /> : <FileCode2 size={15} />}
+                    从该文件加载
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="maintenance-row maintenance-row-block">
+            <div className="maintenance-row-head">
+              <div>
+                <strong>粘贴并应用 YAML 配置（临时调试）</strong>
+                <p className="muted">
+                  仅临时应用到当前运行实例，不写入 clash-config.yaml / service.yaml，也不会切换配置源。应用后代理监听可能重建，但控制面 API 不重启；本地 service.yaml 设置仍覆盖同名字段。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setShowYaml((v) => !v);
+                  setYamlValidation(null);
+                }}
+              >
                 {showYaml ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                 {showYaml ? '收起' : '展开编辑'}
               </button>
@@ -1324,16 +1608,47 @@ export function SettingsPage() {
                   className="textarea code-textarea"
                   rows={14}
                   value={yaml}
-                  onChange={(event) => setYaml(event.target.value)}
-                  placeholder="在此粘贴完整的 config.yaml 内容…"
+                  onChange={(event) => {
+                    setYaml(event.target.value);
+                    setYamlValidation(null);
+                  }}
+                  placeholder={'在此粘贴完整的 Clash YAML 内容，例如：\nmixed-port: 7890\nmode: rule\nrules:\n  - MATCH,DIRECT'}
                   spellCheck={false}
                 />
+                {yamlValidation && (
+                  <div className={classNames('yaml-validation', yamlValidation.ok ? 'ok' : 'invalid')}>
+                    {yamlValidation.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+                    {yamlValidation.message}
+                  </div>
+                )}
                 <div className="form-actions">
-                  <button type="button" className="btn btn-primary" onClick={applyYaml} disabled={busy !== null || !yaml.trim()}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => void validateYaml()}
+                    disabled={busy !== null || yamlValidating || !yaml.trim()}
+                  >
+                    {yamlValidating ? <Spinner size={15} /> : <CheckCircle2 size={15} />}
+                    校验 YAML
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={applyYaml}
+                    disabled={busy !== null || !yaml.trim() || yamlValidation?.ok === false}
+                  >
                     {busy === 'yaml' ? <Spinner /> : <Save size={15} />}
                     应用 YAML 配置
                   </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => setYaml('')} disabled={busy !== null}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      setYaml('');
+                      setYamlValidation(null);
+                    }}
+                    disabled={busy !== null}
+                  >
                     清空内容
                   </button>
                 </div>
@@ -1344,7 +1659,9 @@ export function SettingsPage() {
           <div className="maintenance-row">
             <div>
               <strong>更新 Geo 数据库</strong>
-              <p className="muted">重新下载 GeoIP / GeoSite / ASN 数据文件。</p>
+              <p className="muted">
+                按 geox-url 配置从网络下载 GeoIP / GeoSite / ASN 数据到配置目录；更新后建议重新加载配置使规则重新生效。
+              </p>
             </div>
             <button
               type="button"
@@ -1360,7 +1677,9 @@ export function SettingsPage() {
           <div className="maintenance-row">
             <div>
               <strong>重启内核进程</strong>
-              <p className="muted">调用 POST /restart 重新启动 mihomo，当前连接会短暂中断。</p>
+              <p className="muted">
+                重新启动 mihomo 进程；会重新读取本地 service.yaml 和当前配置源，本地设置与代理开关状态保持，当前连接会短暂中断。
+              </p>
             </div>
             <button
               type="button"
@@ -1448,6 +1767,26 @@ export function SettingsPage() {
       >
         <p className="modal-text">
           将重新加载当前生效配置源（本地配置文件或远程订阅）并按本地 service.yaml 中的客户端配置重新应用。已保存的本地设置（端口、模式、TUN、TUIC、嗅探等）仍然优先于配置源中的同名字段；若当前代理处于暂停状态，还原后仍保持暂停。
+        </p>
+      </Modal>
+
+      <Modal
+        open={storageDeleteTarget !== null}
+        title="删除存储键值"
+        onClose={() => setStorageDeleteTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setStorageDeleteTarget(null)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-danger" onClick={() => void deleteStorage()}>
+              确认删除
+            </button>
+          </>
+        }
+      >
+        <p className="modal-text">
+          确定删除键 <strong className="mono">{storageDeleteTarget}</strong> 的数据吗？此操作只删除该自定义存储键，不影响 Clash 配置，且无法恢复。
         </p>
       </Modal>
     </div>

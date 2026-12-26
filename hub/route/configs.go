@@ -2,7 +2,9 @@ package route
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -28,6 +30,7 @@ func configRouter() http.Handler {
 	if !embedMode { // disallow update/patch configs in embed mode
 		r.Put("/", updateConfigs)
 		r.Post("/geo", updateGeoDatabases)
+		r.Post("/validate", validateConfigs)
 		r.Patch("/", patchConfigs)
 		r.Post("/reset", resetConfigs)
 		r.Put("/proxy", updateProxyControl)
@@ -539,11 +542,62 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	render.NoContent(w, r)
 }
 
+type configUpdateRequest struct {
+	Path    string `json:"path"`
+	Payload string `json:"payload"`
+}
+
+func parseConfigWithService(buf []byte) (*config.Config, error) {
+	if m := configmanager.Current(); m != nil {
+		if svc := m.Service(); svc != nil {
+			return executor.ParseWithBytesAndService(buf, svc)
+		}
+	}
+	return executor.ParseWithBytes(buf)
+}
+
+func parseConfigRequest(req *configUpdateRequest) (*config.Config, error) {
+	if req.Payload != "" {
+		return parseConfigWithService([]byte(req.Payload))
+	}
+	path := req.Path
+	if path == "" { // default path unneeded any safe check
+		path = C.Path.Config()
+	} else {
+		if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("path is not an absolute path")
+		}
+		if !C.Path.IsSafePath(path) {
+			return nil, C.Path.ErrNotSafePath(path)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("configuration file %s is empty", path)
+	}
+	return parseConfigWithService(data)
+}
+
+func validateConfigs(w http.ResponseWriter, r *http.Request) {
+	var req configUpdateRequest
+	if err := render.DecodeJSON(r.Body, &req); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	if _, err := parseConfigRequest(&req); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{"status": "ok"})
+}
+
 func updateConfigs(w http.ResponseWriter, r *http.Request) {
-	req := struct {
-		Path    string `json:"path"`
-		Payload string `json:"payload"`
-	}{}
+	var req configUpdateRequest
 	if err := render.DecodeJSON(r.Body, &req); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
@@ -551,39 +605,11 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	force := r.URL.Query().Get("force") == "true"
-	var cfg *config.Config
-	var err error
-
-	if req.Payload != "" {
-		cfg, err = executor.ParseWithBytes([]byte(req.Payload))
-		if err != nil {
-			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, newError(err.Error()))
-			return
-		}
-	} else {
-		if req.Path == "" { // default path unneeded any safe check
-			req.Path = C.Path.Config()
-		} else {
-			if !filepath.IsAbs(req.Path) {
-				render.Status(r, http.StatusBadRequest)
-				render.JSON(w, r, newError("path is not a absolute path"))
-				return
-			}
-
-			if !C.Path.IsSafePath(req.Path) {
-				render.Status(r, http.StatusBadRequest)
-				render.JSON(w, r, newError(C.Path.ErrNotSafePath(req.Path).Error()))
-				return
-			}
-		}
-
-		cfg, err = executor.ParseWithPath(req.Path)
-		if err != nil {
-			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, newError(err.Error()))
-			return
-		}
+	cfg, err := parseConfigRequest(&req)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
 	}
 
 	executor.ApplyConfig(cfg, force)

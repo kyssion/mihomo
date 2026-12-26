@@ -1,6 +1,8 @@
 package cachefile
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -17,6 +19,49 @@ const maxStorageEntries = storageSizeLimit / storageKeySizeLimit
 type StorageData struct {
 	Data []byte
 	Time time.Time
+}
+
+type StorageMeta struct {
+	Key       string    `json:"key"`
+	Size      int       `json:"size"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ListStorage returns metadata for all custom storage entries.
+func (c *CacheFile) ListStorage() ([]StorageMeta, error) {
+	if c == nil || c.DB == nil {
+		return []StorageMeta{}, errors.New("cache database is not available")
+	}
+	entries := make([]StorageMeta, 0)
+	err := c.DB.View(func(t *bbolt.Tx) error {
+		bucket := t.Bucket(bucketStorage)
+		if bucket == nil {
+			return nil
+		}
+		cursor := bucket.Cursor()
+		for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
+			storage, err := decodeStorageData(v)
+			if err != nil {
+				continue
+			}
+			entries = append(entries, StorageMeta{
+				Key:       string(k),
+				Size:      len(storage.Data),
+				UpdatedAt: storage.Time,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list storage failed: %w", err)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].UpdatedAt.Equal(entries[j].UpdatedAt) {
+			return entries[i].Key < entries[j].Key
+		}
+		return entries[i].UpdatedAt.After(entries[j].UpdatedAt)
+	})
+	return entries, nil
 }
 
 func decodeStorageData(v []byte) (StorageData, error) {
@@ -49,24 +94,22 @@ func (c *CacheFile) GetStorage(key string) []byte {
 	if err != nil {
 		log.Warnln("[CacheFile] read cache for key %s failed: %s", key, err.Error())
 		if decodeFailed {
-			c.DeleteStorage(key)
+			_ = c.DeleteStorage(key)
 		}
 		return nil
 	}
 	return data
 }
 
-func (c *CacheFile) SetStorage(key string, data []byte) {
-	if c.DB == nil {
-		return
+func (c *CacheFile) SetStorage(key string, data []byte) error {
+	if c == nil || c.DB == nil {
+		return errors.New("cache database is not available")
 	}
-	if len(key) > storageKeySizeLimit {
-		log.Warnln("[CacheFile] skip storage for key %s: key exceeds %d bytes", key, storageKeySizeLimit)
-		return
+	if len(key) == 0 || len(key) > storageKeySizeLimit {
+		return fmt.Errorf("storage key must be 1-%d bytes", storageKeySizeLimit)
 	}
 	if len(data) > storageSizeLimit {
-		log.Warnln("[CacheFile] skip storage for key %s: payload exceeds %d bytes", key, storageSizeLimit)
-		return
+		return fmt.Errorf("payload exceeds %d bytes limit", storageSizeLimit)
 	}
 	keyBytes := []byte(key)
 	payload, err := msgpack.Marshal(StorageData{
@@ -74,7 +117,7 @@ func (c *CacheFile) SetStorage(key string, data []byte) {
 		Time: time.Now(),
 	})
 	if err != nil {
-		return
+		return fmt.Errorf("encode storage data failed: %w", err)
 	}
 	err = c.DB.Batch(func(t *bbolt.Tx) error {
 		bucket, err := t.CreateBucketIfNotExists(bucketStorage)
@@ -144,13 +187,14 @@ func (c *CacheFile) SetStorage(key string, data []byte) {
 		return bucket.Put(keyBytes, payload)
 	})
 	if err != nil {
-		log.Warnln("[CacheFile] write cache to %s failed: %s", c.DB.Path(), err.Error())
+		return fmt.Errorf("write storage to cache failed: %w", err)
 	}
+	return nil
 }
 
-func (c *CacheFile) DeleteStorage(key string) {
-	if c.DB == nil {
-		return
+func (c *CacheFile) DeleteStorage(key string) error {
+	if c == nil || c.DB == nil {
+		return errors.New("cache database is not available")
 	}
 	err := c.DB.Batch(func(t *bbolt.Tx) error {
 		bucket := t.Bucket(bucketStorage)
@@ -160,6 +204,7 @@ func (c *CacheFile) DeleteStorage(key string) {
 		return bucket.Delete([]byte(key))
 	})
 	if err != nil {
-		log.Warnln("[CacheFile] delete cache from %s failed: %s", c.DB.Path(), err.Error())
+		return fmt.Errorf("delete storage from cache failed: %w", err)
 	}
+	return nil
 }

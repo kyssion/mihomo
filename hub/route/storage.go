@@ -11,12 +11,25 @@ import (
 	"github.com/metacubex/http"
 )
 
+const maxStorageKeySize = 64
+
 func storageRouter() http.Handler {
 	r := chi.NewRouter()
+	r.Get("/", listStorage)
 	r.Get("/{key}", getStorage)
 	r.Put("/{key}", setStorage)
 	r.Delete("/{key}", deleteStorage)
 	return r
+}
+
+func listStorage(w http.ResponseWriter, r *http.Request) {
+	entries, err := cachefile.Cache().ListStorage()
+	if err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{"entries": entries})
 }
 
 func getStorage(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +45,11 @@ func getStorage(w http.ResponseWriter, r *http.Request) {
 
 func setStorage(w http.ResponseWriter, r *http.Request) {
 	key := getEscapeParam(r, "key")
+	if len(key) == 0 || len(key) > maxStorageKeySize {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError("storage key must be 1-64 bytes"))
+		return
+	}
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
@@ -40,7 +58,7 @@ func setStorage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !json.Valid(data) {
 		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, ErrBadRequest)
+		render.JSON(w, r, newError("payload must be valid JSON"))
 		return
 	}
 	if len(data) > 1024*1024 {
@@ -48,12 +66,20 @@ func setStorage(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError("payload exceeds 1MB limit"))
 		return
 	}
-	cachefile.Cache().SetStorage(key, data)
+	if err := cachefile.Cache().SetStorage(key, data); err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
 	render.NoContent(w, r)
 }
 
 func deleteStorage(w http.ResponseWriter, r *http.Request) {
 	key := getEscapeParam(r, "key")
-	cachefile.Cache().DeleteStorage(key)
+	if err := cachefile.Cache().DeleteStorage(key); err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
 	render.NoContent(w, r)
 }

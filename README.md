@@ -42,6 +42,8 @@ It provides an overview with real-time traffic/memory charts, proxy group switch
 
 Setting `external-ui` still overrides the embedded console with your own static files. The community [metacubexd](https://github.com/MetaCubeX/metacubexd) dashboard also remains fully compatible.
 
+The **配置** page also includes a Storage browser for custom JSON entries in `cache.db` (`GET /storage` lists existing keys with size/update time; entries can be read, formatted, validated, edited or deleted), and a maintenance section showing the actual config locations, reloading the active source, validating/applying temporary YAML (`POST /configs/validate`), Geo updates and restart.
+
 Local client settings edited through the Web console or `PATCH /configs` (ports, mode, log-level, IPv6, sniffing, TUN, TUIC, allow-lan, bind-address, auth/LAN CIDRs, etc.) are applied immediately and persisted into `<home>/service.yaml`. They override the same-named fields from the active Clash YAML — including remote subscriptions — so restarting or activating another config source keeps local client capabilities consistent. The **配置** page provides a one-click restore action (`POST /configs/reset`) that reloads and reapplies the active config source (or the explicit `-f` config) while keeping the persisted local overrides. Service-owned settings edited on the **配置源** page are also persisted to `<home>/service.yaml`.
 
 The **Overview**, **Proxies** and **Connections** pages display the currently active config source (local file or remote subscription link) and the current selection of each proxy group at the top.
