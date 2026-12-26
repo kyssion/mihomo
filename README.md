@@ -44,6 +44,8 @@ Setting `external-ui` still overrides the embedded console with your own static 
 
 Settings edited through `PATCH /configs` (ports, mode, TUN, TUIC, etc.) are applied to the running process only and are not written back to `clash-config.yaml` or `service.yaml`. The **配置** page provides a one-click restore action (`POST /configs/reset`) that reloads and reapplies the active config source (or the explicit `-f` config) and clears runtime-only modifications. Service-owned settings edited on the **配置源** page are persisted to `<home>/service.yaml`.
 
+The **Overview**, **Proxies** and **Connections** pages display the currently active config source (local file or remote subscription link) and the current selection of each proxy group at the top.
+
 The **Overview** page includes a proxy master switch to pause or resume proxy capability. Pausing closes all proxy listeners, custom listeners, tunnels, TUN/iptables rules, the DNS listener and active proxy connections, while the external controller API and embedded Web console stay online. Configuration edits and config-source refreshes made while paused are retained and applied when proxy is resumed. Pause state is in-memory only and resets to enabled after restart. API: `GET /configs/proxy`, `PUT /configs/proxy` with `{"enabled": false|true}`.
 
 ## Configuration directory

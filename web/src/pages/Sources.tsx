@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { usePoll } from '../lib/hooks';
-import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime } from '../lib/format';
+import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
 import type { ConfigSource, ServiceConfigInfo, ServiceResponse, SourceStatus } from '../types';
@@ -90,17 +90,6 @@ function parseHeaders(text: string): Record<string, string> {
     headers[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
   }
   return headers;
-}
-
-function maskURL(raw: string | undefined): string {
-  if (!raw) return '';
-  try {
-    const url = new URL(raw);
-    if (url.search) url.search = '?***';
-    return url.toString();
-  } catch {
-    return raw;
-  }
 }
 
 function serviceFormFrom(service: ServiceConfigInfo): ServiceForm {

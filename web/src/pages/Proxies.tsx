@@ -25,6 +25,7 @@ import {
 } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Spinner } from '../components/ui';
+import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import type { GroupDelayResult, Proxy, ProxyProvider } from '../types';
 
 const DEFAULT_TEST_URL = 'https://www.gstatic.com/generate_204';
@@ -191,6 +192,8 @@ export function ProxiesPage() {
 
   return (
     <div className="page-stack">
+      <CurrentSelectionBar />
+
       <div className="toolbar">
         <div className="search-box">
           <Search size={16} />

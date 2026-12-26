@@ -13,6 +13,7 @@ import { useNow, usePoll, useWebSocket } from '../lib/hooks';
 import { classNames, formatBytes, formatDateTime, formatDurationFrom } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Modal, Segmented, Spinner } from '../components/ui';
+import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import type { ConnectionsSnapshot, TrackerInfo } from '../types';
 
 function chainDisplay(chains: string[] | null | undefined): string {
@@ -131,6 +132,8 @@ export function ConnectionsPage() {
 
   return (
     <div className="page-stack">
+      <CurrentSelectionBar />
+
       <div className="stats-grid stats-grid-3">
         <div className="stat-card stat-card-compact">
           <div className="stat-icon stat-emerald">

@@ -14,6 +14,21 @@ export function formatRate(bytesPerSecond: number | null | undefined): string {
   return `${formatBytes(bytesPerSecond ?? 0, 1)}/s`;
 }
 
+export function maskURL(raw: string | undefined): string {
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    if (url.search) url.search = '?***';
+    if (url.username || url.password) {
+      url.username = '';
+      url.password = '';
+    }
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 export function formatDurationFrom(startIso: string | undefined, now = Date.now()): string {
   if (!startIso) return '-';
   const start = new Date(startIso).getTime();

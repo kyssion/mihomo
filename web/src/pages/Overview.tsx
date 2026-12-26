@@ -19,6 +19,7 @@ import { usePoll, useWebSocket } from '../lib/hooks';
 import { classNames, formatBytes, formatDurationFrom, formatRate } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Segmented, Spinner, SwitchRow } from '../components/ui';
+import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import { TrafficChart, type TrafficPoint } from '../components/TrafficChart';
 import type { ConnectionsSnapshot, MemoryData, Mode, ProxyControlStatus, TrafficData, TrackerInfo } from '../types';
 
@@ -112,6 +113,8 @@ export function OverviewPage() {
 
   return (
     <div className="page-stack">
+      <CurrentSelectionBar />
+
       <Card className={classNames('proxy-control-card', proxyPaused && 'proxy-control-paused')}>
         <div className="proxy-control-row">
           <div className="proxy-control-main">
