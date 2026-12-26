@@ -326,6 +326,117 @@ export interface SourceStatus extends ConfigSource {
   'subscription-user-info'?: string;
 }
 
+export interface DnsFallbackFilterConfig {
+  geoip: boolean;
+  'geoip-code': string;
+  ipcidr: string[];
+  domain: string[];
+  geosite: string[];
+}
+
+export interface DnsConfig {
+  enable: boolean;
+  'prefer-h3': boolean;
+  ipv6: boolean;
+  'ipv6-timeout': number;
+  'use-hosts': boolean;
+  'use-system-hosts': boolean;
+  'respect-rules': boolean;
+  nameserver: string[];
+  fallback: string[];
+  'fallback-filter': DnsFallbackFilterConfig;
+  'fallback-lazy-query': boolean;
+  listen: string;
+  'listen-routing-mark': number;
+  'enhanced-mode': string;
+  'fake-ip-range': string;
+  'fake-ip-range6': string;
+  'fake-ip-filter': string[];
+  'fake-ip-filter-mode': string;
+  'fake-ip-disable-mapping': boolean;
+  'fake-ip-ttl': number;
+  'default-nameserver': string[];
+  'cache-algorithm': string;
+  'cache-max-size': number;
+  'nameserver-policy': Record<string, unknown> | null;
+  'proxy-server-nameserver': string[];
+  'proxy-server-nameserver-policy'?: Record<string, unknown> | null;
+  'direct-nameserver': string[];
+  'direct-nameserver-follow-policy': boolean;
+}
+
+export interface SniffingConfig {
+  ports: string[];
+  'override-destination'?: boolean | null;
+}
+
+export interface SnifferConfig {
+  enable: boolean;
+  'override-destination': boolean;
+  sniffing: string[];
+  'force-domain': string[];
+  'skip-src-address': string[];
+  'skip-dst-address': string[];
+  'skip-domain': string[];
+  'port-whitelist': string[];
+  'force-dns-mapping': boolean;
+  'parse-pure-ip': boolean;
+  sniff: Record<string, SniffingConfig>;
+}
+
+export interface ProfileConfig {
+  'store-selected': boolean;
+  'store-fake-ip': boolean;
+}
+
+export interface GeoXUrlConfig {
+  geoip: string;
+  mmdb: string;
+  asn: string;
+  geosite: string;
+}
+
+export interface ExperimentalConfig {
+  fingerprints?: string[];
+  'quic-go-disable-gso': boolean;
+  'quic-go-disable-ecn': boolean;
+  'dialer-ip4p-convert': boolean;
+}
+
+export interface NtpConfig {
+  enable: boolean;
+  server: string;
+  port: number;
+  interval: number;
+  'dialer-proxy': string;
+  'write-to-system': boolean;
+}
+
+export interface IPTablesConfig {
+  enable: boolean;
+  'inbound-interface': string;
+  bypass: string[];
+  'dns-redirect': boolean;
+}
+
+export interface TunnelConfig {
+  network: string[];
+  address: string;
+  target: string;
+  proxy: string;
+}
+
+export type ListenerConfig = Record<string, unknown>;
+
+export interface TlsConfig {
+  certificate: string;
+  'private-key': string;
+  'client-auth-type': string;
+  'client-auth-cert': string;
+  'ech-key': string;
+  'custom-certifactes'?: string[] | null;
+}
+
 export interface ServiceConfigInfo {
   'proxy-enabled'?: boolean;
   'external-controller': string;
@@ -339,12 +450,93 @@ export interface ServiceConfigInfo {
   'external-ui-name': string;
   'external-doh-server': string;
   secret: string;
+  tls?: TlsConfig;
   'config-sources'?: ConfigSource[];
   'active-config-source'?: string;
+  'follow-source'?: string[];
+  mode?: Mode;
+  'log-level'?: LogLevel;
+  ipv6?: boolean;
+  'sniffer-enabled'?: boolean;
+  'tcp-concurrent'?: boolean;
+  'find-process-mode'?: 'strict' | 'always' | 'off';
+  'interface-name'?: string;
+  'unified-delay'?: boolean;
+  'routing-mark'?: number;
+  'global-ua'?: string;
+  'etag-support'?: boolean;
+  'keep-alive-idle'?: number;
+  'keep-alive-interval'?: number;
+  'disable-keep-alive'?: boolean;
+  'geo-auto-update'?: boolean;
+  'geo-update-interval'?: number;
+  'geodata-mode'?: boolean;
+  'geodata-loader'?: string;
+  'geosite-matcher'?: string;
+  'inbound-tfo'?: boolean;
+  'inbound-mptcp'?: boolean;
+  authentication?: string[] | null;
+  dns?: DnsConfig | null;
+  sniffer?: SnifferConfig | null;
+  hosts?: Record<string, unknown> | null;
+  listeners?: ListenerConfig[] | null;
+  tunnels?: TunnelConfig[] | null;
+  iptables?: IPTablesConfig | null;
+  ntp?: NtpConfig | null;
+  'geox-url'?: GeoXUrlConfig | null;
+  experimental?: ExperimentalConfig | null;
+  profile?: ProfileConfig | null;
+  tun?: TunConfig | null;
+  'tuic-server'?: TuicServerConfig | null;
+  port?: number;
+  'socks-port'?: number;
+  'redir-port'?: number;
+  'tproxy-port'?: number;
+  'mixed-port'?: number;
+  'allow-lan'?: boolean;
+  'bind-address'?: string;
+  'ss-config'?: string;
+  'vmess-config'?: string;
+}
+
+export interface EffectiveConfig {
+  dns?: DnsConfig;
+  sniffer?: SnifferConfig;
+  hosts?: Record<string, unknown> | null;
+  listeners?: ListenerConfig[] | null;
+  tunnels?: TunnelConfig[] | null;
+  iptables?: IPTablesConfig;
+  ntp?: NtpConfig;
+  'geox-url'?: GeoXUrlConfig;
+  experimental?: ExperimentalConfig;
+  profile?: ProfileConfig;
+  'unified-delay'?: boolean;
+  'routing-mark'?: number;
+  'inbound-tfo'?: boolean;
+  'inbound-mptcp'?: boolean;
+  authentication?: string[] | null;
+  'global-ua'?: string;
+  'etag-support'?: boolean;
+  'keep-alive-idle'?: number;
+  'keep-alive-interval'?: number;
+  'disable-keep-alive'?: boolean;
+  'geo-auto-update'?: boolean;
+  'geo-update-interval'?: number;
+  'geodata-mode'?: boolean;
+  'geodata-loader'?: string;
+  'geosite-matcher'?: string;
+  mode?: Mode;
+  'log-level'?: LogLevel;
+  ipv6?: boolean;
+  'tcp-concurrent'?: boolean;
+  'find-process-mode'?: 'strict' | 'always' | 'off';
+  'interface-name'?: string;
+  'sniffer-enabled'?: boolean;
 }
 
 export interface ServiceResponse {
   service: ServiceConfigInfo;
+  effective?: EffectiveConfig;
   active: string;
   current: string;
   explicit: boolean;

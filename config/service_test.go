@@ -65,6 +65,83 @@ secret: abc
 	}
 }
 
+func TestServiceOverridesAndFollowSource(t *testing.T) {
+	raw, err := UnmarshalRawConfig([]byte(`mode: rule
+unified-delay: true
+routing-mark: 7
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - 9.9.9.9
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: ["443"]
+hosts:
+  source.example: 1.2.3.4
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := DefaultServiceConfig()
+	svc.DNS = &RawDNS{Enable: true, EnhancedMode: C.DNSFakeIP, NameServer: []string{"1.1.1.1"}}
+	svc.Sniffer = &RawSniffer{Enable: true, Sniffing: []string{"TLS"}}
+	snifferEnabled := false
+	svc.SnifferEnabled = &snifferEnabled
+	unifiedDelay := false
+	svc.UnifiedDelay = &unifiedDelay
+	svc.Hosts = &map[string]any{"override.example": "5.6.7.8"}
+	svc.ApplyToRaw(raw)
+	if raw.DNS.NameServer[0] != "1.1.1.1" || raw.Sniffer.Enable || raw.UnifiedDelay {
+		t.Fatalf("expected local DNS/sniffer/unified-delay overrides, got dns=%v sniffer=%v unified=%v", raw.DNS, raw.Sniffer, raw.UnifiedDelay)
+	}
+	if raw.Sniffer.Sniffing[0] != "TLS" || raw.RoutingMark != 7 {
+		t.Fatalf("unexpected sniffer/routing values: %+v mark=%d", raw.Sniffer, raw.RoutingMark)
+	}
+	if _, ok := raw.Hosts["override.example"]; !ok {
+		t.Fatalf("expected hosts override, got %+v", raw.Hosts)
+	}
+
+	if !svc.ResetOverride("dns") || !svc.IsFollowingSource("dns") {
+		t.Fatal("expected ResetOverride(dns) to mark follow source")
+	}
+	if svc.ResetOverride("not-exist") {
+		t.Fatal("ResetOverride should reject unknown keys")
+	}
+	if !svc.ResetOverride("sniffer") || svc.Sniffer != nil || svc.SnifferEnabled != nil ||
+		!svc.IsFollowingSource("sniffer") || !svc.IsFollowingSource("sniffer-enabled") {
+		t.Fatalf("expected ResetOverride(sniffer) to clear full sniffer override: %+v", svc)
+	}
+	raw2, err := UnmarshalRawConfig([]byte(`mode: rule
+dns:
+  enable: true
+  nameserver:
+    - 9.9.9.9
+sniffer:
+  enable: true
+  sniff:
+    HTTP:
+      ports: ["80"]
+unified-delay: true
+routing-mark: 7
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.ApplyToRaw(raw2)
+	if raw2.DNS.NameServer[0] != "9.9.9.9" || !raw2.Sniffer.Enable || raw2.Sniffer.Sniffing != nil {
+		t.Fatalf("follow-source dns/sniffer should use source values, got dns=%v sniffer=%v", raw2.DNS, raw2.Sniffer)
+	}
+	if raw2.UnifiedDelay {
+		t.Fatal("unified-delay override should still apply")
+	}
+	if svc.PopulateLocalCapabilities(raw2, true); svc.DNS != nil || svc.Sniffer != nil {
+		t.Fatal("PopulateLocalCapabilities should not refill reset DNS/sniffer")
+	}
+}
+
 func TestNormalizeAndValidateSources(t *testing.T) {
 	home := t.TempDir()
 	C.SetHomeDir(home)

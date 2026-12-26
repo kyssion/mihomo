@@ -306,6 +306,114 @@ func TestManagerUpdateServiceOverrides(t *testing.T) {
 	}
 }
 
+func TestManagerUpdateServiceConfigAndApply(t *testing.T) {
+	oldHome := C.Path.HomeDir()
+	home := t.TempDir()
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(oldHome)
+
+	localPath := filepath.Join(home, "clash-config.yaml")
+	localContent := `mixed-port: 0
+mode: rule
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - 223.5.5.5
+external-controller: 127.0.0.1:19090
+secret: local-secret
+`
+	if err := os.WriteFile(localPath, []byte(localContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{HomeDir: home, DefaultLocalPath: localPath})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer m.Stop()
+
+	appliedCount := 0
+	m.SetApplier(func(clashBytes []byte, svc *config.ServiceConfig) error {
+		if _, err := config.ParseWithService(clashBytes, svc); err != nil {
+			return err
+		}
+		appliedCount++
+		return nil
+	})
+	if _, err := m.ResolveActive(); err != nil {
+		t.Fatalf("ResolveActive: %v", err)
+	}
+
+	candidate, err := m.CloneService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.DNS = &config.RawDNS{
+		Enable:            true,
+		EnhancedMode:      C.DNSMapping,
+		NameServer:        []string{"1.1.1.1"},
+		DefaultNameserver: []string{"223.5.5.5"},
+	}
+	if err := m.UpdateServiceConfigAndApply(context.Background(), candidate, true); err != nil {
+		t.Fatalf("UpdateServiceConfigAndApply: %v", err)
+	}
+	if appliedCount != 1 {
+		t.Fatalf("expected active config to be applied once, got %d", appliedCount)
+	}
+	if raw := m.EffectiveRaw(); raw == nil || raw.DNS.NameServer[0] != "1.1.1.1" {
+		t.Fatalf("expected effective raw DNS override, got %+v", raw)
+	}
+	saved, err := config.LoadServiceConfig(filepath.Join(home, "service.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.DNS == nil || saved.DNS.NameServer[0] != "1.1.1.1" {
+		t.Fatalf("expected DNS override persisted, got %+v", saved.DNS)
+	}
+
+	// invalid candidate must not overwrite the persisted service config
+	invalid, err := m.CloneService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid.DNS = &config.RawDNS{Enable: true, DefaultNameserver: []string{"223.5.5.5"}}
+	if err := m.UpdateServiceConfigAndApply(context.Background(), invalid, true); err == nil {
+		t.Fatal("expected invalid DNS config to be rejected")
+	}
+	if appliedCount != 1 {
+		t.Fatalf("invalid config should not be applied, applied=%d", appliedCount)
+	}
+	afterInvalid, err := config.LoadServiceConfig(filepath.Join(home, "service.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInvalid.DNS == nil || afterInvalid.DNS.NameServer[0] != "1.1.1.1" {
+		t.Fatalf("invalid update should not change service.yaml: %+v", afterInvalid.DNS)
+	}
+
+	// resetting DNS to follow source applies the local source DNS again
+	reset, err := m.CloneService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reset.ResetOverride("dns") {
+		t.Fatal("expected ResetOverride(dns) to succeed")
+	}
+	if err := m.UpdateServiceConfigAndApply(context.Background(), reset, true); err != nil {
+		t.Fatalf("reset DNS apply: %v", err)
+	}
+	if raw := m.EffectiveRaw(); raw == nil || raw.DNS.NameServer[0] != "223.5.5.5" {
+		t.Fatalf("expected source DNS after reset, got %+v", raw)
+	}
+	saved, err = config.LoadServiceConfig(filepath.Join(home, "service.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.DNS != nil || !saved.IsFollowingSource("dns") {
+		t.Fatalf("expected DNS reset persisted as follow-source, got dns=%+v follow=%v", saved.DNS, saved.FollowSource)
+	}
+}
+
 func TestManagerExplicitPathOutsideHome(t *testing.T) {
 	oldHome := C.Path.HomeDir()
 	base := t.TempDir()

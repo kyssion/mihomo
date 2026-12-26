@@ -3510,6 +3510,90 @@ input[type='checkbox'] {
   font-size: 12px;
 }
 
+.input-error {
+  border-color: rgba(251, 113, 133, 0.65) !important;
+}
+
+.form-grid-compact {
+  align-content: start;
+  gap: 10px 12px;
+}
+
+.check-row-top {
+  align-self: center;
+  padding-top: 20px;
+}
+
+.dns-config-form {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.sniffer-protocol-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sniffer-protocol-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) minmax(150px, auto);
+  align-items: center;
+  gap: 10px;
+}
+
+.sniffer-protocol-row .muted {
+  font-size: 11px;
+}
+
+.override-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.override-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.override-entry-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.override-entry-main strong {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.override-entry-sub {
+  font-size: 10px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.override-entry-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .auth-foot {
   text-align: center;
   font-size: 11px;
@@ -3642,7 +3726,9 @@ input[type='checkbox'] {
 
   .form-grid,
   .form-grid-5,
+  .form-grid-compact,
   .advanced-grid,
+  .sniffer-protocol-row,
   .switch-grid {
     grid-template-columns: 1fr;
   }

@@ -11,9 +11,21 @@ import { ProvidersPage } from './pages/Providers';
 import { SourcesPage } from './pages/Sources';
 import { LogsPage } from './pages/Logs';
 import { DNSPage } from './pages/DNS';
+import { AdvancedPage } from './pages/Advanced';
 import { SettingsPage } from './pages/Settings';
 
-const ROUTES: RouteKey[] = ['overview', 'proxies', 'connections', 'rules', 'providers', 'sources', 'logs', 'dns', 'settings'];
+const ROUTES: RouteKey[] = [
+  'overview',
+  'proxies',
+  'connections',
+  'rules',
+  'providers',
+  'sources',
+  'logs',
+  'dns',
+  'advanced',
+  'settings',
+];
 
 function readRoute(): RouteKey {
   const hash = window.location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -36,6 +48,8 @@ function Page({ route }: { route: RouteKey }) {
       return <LogsPage />;
     case 'dns':
       return <DNSPage />;
+    case 'advanced':
+      return <AdvancedPage />;
     case 'settings':
       return <SettingsPage />;
     default:

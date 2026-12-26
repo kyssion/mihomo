@@ -72,6 +72,32 @@ type ServiceConfig struct {
 	FindProcessMode *process.FindProcessMode `yaml:"find-process-mode,omitempty" json:"find-process-mode,omitempty"`
 	Interface       *string                  `yaml:"interface-name,omitempty" json:"interface-name,omitempty"`
 
+	// Optional local overrides for advanced runtime settings. Omitted fields
+	// follow the active config source. DNS/Sniffer/Hosts/Tunnels overrides are
+	// created explicitly from the console or ResetOverride-cleared to follow
+	// the active source again.
+	UnifiedDelay      *bool           `yaml:"unified-delay,omitempty" json:"unified-delay,omitempty"`
+	RoutingMark       *int            `yaml:"routing-mark,omitempty" json:"routing-mark,omitempty"`
+	GlobalUA          *string         `yaml:"global-ua,omitempty" json:"global-ua,omitempty"`
+	ETagSupport       *bool           `yaml:"etag-support,omitempty" json:"etag-support,omitempty"`
+	KeepAliveIdle     *int            `yaml:"keep-alive-idle,omitempty" json:"keep-alive-idle,omitempty"`
+	KeepAliveInterval *int            `yaml:"keep-alive-interval,omitempty" json:"keep-alive-interval,omitempty"`
+	DisableKeepAlive  *bool           `yaml:"disable-keep-alive,omitempty" json:"disable-keep-alive,omitempty"`
+	GeoAutoUpdate     *bool           `yaml:"geo-auto-update,omitempty" json:"geo-auto-update,omitempty"`
+	GeoUpdateInterval *int            `yaml:"geo-update-interval,omitempty" json:"geo-update-interval,omitempty"`
+	GeodataMode       *bool           `yaml:"geodata-mode,omitempty" json:"geodata-mode,omitempty"`
+	GeodataLoader     *string         `yaml:"geodata-loader,omitempty" json:"geodata-loader,omitempty"`
+	GeositeMatcher    *string         `yaml:"geosite-matcher,omitempty" json:"geosite-matcher,omitempty"`
+	DNS               *RawDNS         `yaml:"dns,omitempty" json:"dns,omitempty"`
+	Sniffer           *RawSniffer     `yaml:"sniffer,omitempty" json:"sniffer,omitempty"`
+	Hosts             *map[string]any `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	Tunnels           *[]LC.Tunnel    `yaml:"tunnels,omitempty" json:"tunnels,omitempty"`
+
+	// FollowSource lists override keys explicitly reset to follow the active
+	// config source. It prevents startup migration from re-freezing them from
+	// the local Clash config.
+	FollowSource []string `yaml:"follow-source,omitempty" json:"follow-source,omitempty"`
+
 	// Optional local overrides for host-level / inbound settings.
 	// When omitted (nil), the value from the active Clash YAML is used.
 	Tun               *RawTun             `yaml:"tun,omitempty" json:"tun,omitempty"`
@@ -194,7 +220,163 @@ func ResolveSourcePath(homeDir, path string) string {
 	return filepath.Join(homeDir, path)
 }
 
-func setServiceField[T any](dst **T, value T, onlyMissing bool) bool {
+func (svc *ServiceConfig) followsSource(key string) bool {
+	if svc == nil {
+		return false
+	}
+	for _, item := range svc.FollowSource {
+		if item == key {
+			return true
+		}
+	}
+	return false
+}
+
+// IsFollowingSource reports whether override key currently follows the active
+// config source.
+func (svc *ServiceConfig) IsFollowingSource(key string) bool {
+	return svc.followsSource(key)
+}
+
+func (svc *ServiceConfig) addFollowSource(key string) {
+	if svc == nil || key == "" || svc.followsSource(key) {
+		return
+	}
+	svc.FollowSource = append(svc.FollowSource, key)
+}
+
+func (svc *ServiceConfig) removeFollowSource(key string) {
+	if svc == nil {
+		return
+	}
+	filtered := svc.FollowSource[:0]
+	for _, item := range svc.FollowSource {
+		if item != key {
+			filtered = append(filtered, item)
+		}
+	}
+	svc.FollowSource = filtered
+}
+
+// MarkOverride clears a follow-source marker when a local override is written.
+func (svc *ServiceConfig) MarkOverride(key string) {
+	svc.removeFollowSource(key)
+}
+
+// ResetOverride clears a local override and marks the key to follow the active
+// config source. It returns false for unknown keys.
+func (svc *ServiceConfig) ResetOverride(key string) bool {
+	if svc == nil {
+		return false
+	}
+	switch key {
+	case "mode":
+		svc.Mode = nil
+	case "log-level":
+		svc.LogLevel = nil
+	case "ipv6":
+		svc.IPv6 = nil
+	case "sniffer-enabled":
+		svc.SnifferEnabled = nil
+	case "sniffer":
+		svc.Sniffer = nil
+		svc.SnifferEnabled = nil
+		svc.addFollowSource("sniffer-enabled")
+	case "tcp-concurrent":
+		svc.TCPConcurrent = nil
+	case "find-process-mode":
+		svc.FindProcessMode = nil
+	case "interface-name":
+		svc.Interface = nil
+	case "unified-delay":
+		svc.UnifiedDelay = nil
+	case "routing-mark":
+		svc.RoutingMark = nil
+	case "global-ua":
+		svc.GlobalUA = nil
+	case "etag-support":
+		svc.ETagSupport = nil
+	case "keep-alive-idle":
+		svc.KeepAliveIdle = nil
+	case "keep-alive-interval":
+		svc.KeepAliveInterval = nil
+	case "disable-keep-alive":
+		svc.DisableKeepAlive = nil
+	case "geo-auto-update":
+		svc.GeoAutoUpdate = nil
+	case "geo-update-interval":
+		svc.GeoUpdateInterval = nil
+	case "geodata-mode":
+		svc.GeodataMode = nil
+	case "geodata-loader":
+		svc.GeodataLoader = nil
+	case "geosite-matcher":
+		svc.GeositeMatcher = nil
+	case "dns":
+		svc.DNS = nil
+	case "hosts":
+		svc.Hosts = nil
+	case "tunnels":
+		svc.Tunnels = nil
+	case "tun":
+		svc.Tun = nil
+	case "tuic-server":
+		svc.TuicServer = nil
+	case "iptables":
+		svc.IPTables = nil
+	case "listeners":
+		svc.Listeners = nil
+	case "profile":
+		svc.Profile = nil
+	case "geox-url":
+		svc.GeoXUrl = nil
+	case "experimental":
+		svc.Experimental = nil
+	case "ntp":
+		svc.NTP = nil
+	case "clash-for-android":
+		svc.ClashForAndroid = nil
+	case "port":
+		svc.Port = nil
+	case "socks-port":
+		svc.SocksPort = nil
+	case "redir-port":
+		svc.RedirPort = nil
+	case "tproxy-port":
+		svc.TProxyPort = nil
+	case "mixed-port":
+		svc.MixedPort = nil
+	case "ss-config":
+		svc.ShadowSocksConfig = nil
+	case "vmess-config":
+		svc.VmessConfig = nil
+	case "inbound-tfo":
+		svc.InboundTfo = nil
+	case "inbound-mptcp":
+		svc.InboundMPTCP = nil
+	case "authentication":
+		svc.Authentication = nil
+	case "skip-auth-prefixes":
+		svc.SkipAuthPrefixes = nil
+	case "lan-allowed-ips":
+		svc.LanAllowedIPs = nil
+	case "lan-disallowed-ips":
+		svc.LanDisAllowedIPs = nil
+	case "allow-lan":
+		svc.AllowLan = nil
+	case "bind-address":
+		svc.BindAddress = nil
+	default:
+		return false
+	}
+	svc.addFollowSource(key)
+	return true
+}
+
+func setServiceField[T any](svc *ServiceConfig, key string, dst **T, value T, onlyMissing bool) bool {
+	if svc.followsSource(key) {
+		return false
+	}
 	if onlyMissing && *dst != nil {
 		return false
 	}
@@ -211,39 +393,39 @@ func (svc *ServiceConfig) PopulateLocalCapabilities(raw *RawConfig, onlyMissing 
 		return false
 	}
 	changed := false
-	changed = setServiceField(&svc.Mode, raw.Mode, onlyMissing) || changed
-	changed = setServiceField(&svc.LogLevel, raw.LogLevel, onlyMissing) || changed
-	changed = setServiceField(&svc.IPv6, raw.IPv6, onlyMissing) || changed
-	changed = setServiceField(&svc.SnifferEnabled, raw.Sniffer.Enable, onlyMissing) || changed
-	changed = setServiceField(&svc.TCPConcurrent, raw.TCPConcurrent, onlyMissing) || changed
-	changed = setServiceField(&svc.FindProcessMode, raw.FindProcessMode, onlyMissing) || changed
-	changed = setServiceField(&svc.Interface, raw.Interface, onlyMissing) || changed
+	changed = setServiceField(svc, "mode", &svc.Mode, raw.Mode, onlyMissing) || changed
+	changed = setServiceField(svc, "log-level", &svc.LogLevel, raw.LogLevel, onlyMissing) || changed
+	changed = setServiceField(svc, "ipv6", &svc.IPv6, raw.IPv6, onlyMissing) || changed
+	changed = setServiceField(svc, "sniffer-enabled", &svc.SnifferEnabled, raw.Sniffer.Enable, onlyMissing) || changed
+	changed = setServiceField(svc, "tcp-concurrent", &svc.TCPConcurrent, raw.TCPConcurrent, onlyMissing) || changed
+	changed = setServiceField(svc, "find-process-mode", &svc.FindProcessMode, raw.FindProcessMode, onlyMissing) || changed
+	changed = setServiceField(svc, "interface-name", &svc.Interface, raw.Interface, onlyMissing) || changed
 
-	changed = setServiceField(&svc.Port, raw.Port, onlyMissing) || changed
-	changed = setServiceField(&svc.SocksPort, raw.SocksPort, onlyMissing) || changed
-	changed = setServiceField(&svc.RedirPort, raw.RedirPort, onlyMissing) || changed
-	changed = setServiceField(&svc.TProxyPort, raw.TProxyPort, onlyMissing) || changed
-	changed = setServiceField(&svc.MixedPort, raw.MixedPort, onlyMissing) || changed
-	changed = setServiceField(&svc.ShadowSocksConfig, raw.ShadowSocksConfig, onlyMissing) || changed
-	changed = setServiceField(&svc.VmessConfig, raw.VmessConfig, onlyMissing) || changed
-	changed = setServiceField(&svc.InboundTfo, raw.InboundTfo, onlyMissing) || changed
-	changed = setServiceField(&svc.InboundMPTCP, raw.InboundMPTCP, onlyMissing) || changed
-	changed = setServiceField(&svc.Authentication, raw.Authentication, onlyMissing) || changed
-	changed = setServiceField(&svc.SkipAuthPrefixes, raw.SkipAuthPrefixes, onlyMissing) || changed
-	changed = setServiceField(&svc.LanAllowedIPs, raw.LanAllowedIPs, onlyMissing) || changed
-	changed = setServiceField(&svc.LanDisAllowedIPs, raw.LanDisAllowedIPs, onlyMissing) || changed
-	changed = setServiceField(&svc.AllowLan, raw.AllowLan, onlyMissing) || changed
-	changed = setServiceField(&svc.BindAddress, raw.BindAddress, onlyMissing) || changed
+	changed = setServiceField(svc, "port", &svc.Port, raw.Port, onlyMissing) || changed
+	changed = setServiceField(svc, "socks-port", &svc.SocksPort, raw.SocksPort, onlyMissing) || changed
+	changed = setServiceField(svc, "redir-port", &svc.RedirPort, raw.RedirPort, onlyMissing) || changed
+	changed = setServiceField(svc, "tproxy-port", &svc.TProxyPort, raw.TProxyPort, onlyMissing) || changed
+	changed = setServiceField(svc, "mixed-port", &svc.MixedPort, raw.MixedPort, onlyMissing) || changed
+	changed = setServiceField(svc, "ss-config", &svc.ShadowSocksConfig, raw.ShadowSocksConfig, onlyMissing) || changed
+	changed = setServiceField(svc, "vmess-config", &svc.VmessConfig, raw.VmessConfig, onlyMissing) || changed
+	changed = setServiceField(svc, "inbound-tfo", &svc.InboundTfo, raw.InboundTfo, onlyMissing) || changed
+	changed = setServiceField(svc, "inbound-mptcp", &svc.InboundMPTCP, raw.InboundMPTCP, onlyMissing) || changed
+	changed = setServiceField(svc, "authentication", &svc.Authentication, raw.Authentication, onlyMissing) || changed
+	changed = setServiceField(svc, "skip-auth-prefixes", &svc.SkipAuthPrefixes, raw.SkipAuthPrefixes, onlyMissing) || changed
+	changed = setServiceField(svc, "lan-allowed-ips", &svc.LanAllowedIPs, raw.LanAllowedIPs, onlyMissing) || changed
+	changed = setServiceField(svc, "lan-disallowed-ips", &svc.LanDisAllowedIPs, raw.LanDisAllowedIPs, onlyMissing) || changed
+	changed = setServiceField(svc, "allow-lan", &svc.AllowLan, raw.AllowLan, onlyMissing) || changed
+	changed = setServiceField(svc, "bind-address", &svc.BindAddress, raw.BindAddress, onlyMissing) || changed
 
-	changed = setServiceField(&svc.Tun, raw.Tun, onlyMissing) || changed
-	changed = setServiceField(&svc.TuicServer, raw.TuicServer, onlyMissing) || changed
-	changed = setServiceField(&svc.IPTables, raw.IPTables, onlyMissing) || changed
-	changed = setServiceField(&svc.Listeners, raw.Listeners, onlyMissing) || changed
-	changed = setServiceField(&svc.Profile, raw.Profile, onlyMissing) || changed
-	changed = setServiceField(&svc.GeoXUrl, raw.GeoXUrl, onlyMissing) || changed
-	changed = setServiceField(&svc.Experimental, raw.Experimental, onlyMissing) || changed
-	changed = setServiceField(&svc.NTP, raw.NTP, onlyMissing) || changed
-	changed = setServiceField(&svc.ClashForAndroid, raw.ClashForAndroid, onlyMissing) || changed
+	changed = setServiceField(svc, "tun", &svc.Tun, raw.Tun, onlyMissing) || changed
+	changed = setServiceField(svc, "tuic-server", &svc.TuicServer, raw.TuicServer, onlyMissing) || changed
+	changed = setServiceField(svc, "iptables", &svc.IPTables, raw.IPTables, onlyMissing) || changed
+	changed = setServiceField(svc, "listeners", &svc.Listeners, raw.Listeners, onlyMissing) || changed
+	changed = setServiceField(svc, "profile", &svc.Profile, raw.Profile, onlyMissing) || changed
+	changed = setServiceField(svc, "geox-url", &svc.GeoXUrl, raw.GeoXUrl, onlyMissing) || changed
+	changed = setServiceField(svc, "experimental", &svc.Experimental, raw.Experimental, onlyMissing) || changed
+	changed = setServiceField(svc, "ntp", &svc.NTP, raw.NTP, onlyMissing) || changed
+	changed = setServiceField(svc, "clash-for-android", &svc.ClashForAndroid, raw.ClashForAndroid, onlyMissing) || changed
 	return changed
 }
 
@@ -295,98 +477,147 @@ func (svc *ServiceConfig) ApplyToRaw(raw *RawConfig) {
 	raw.Secret = svc.Secret
 	raw.TLS = svc.TLS
 
-	if svc.Mode != nil {
+	if !svc.followsSource("mode") && svc.Mode != nil {
 		raw.Mode = *svc.Mode
 	}
-	if svc.LogLevel != nil {
+	if !svc.followsSource("log-level") && svc.LogLevel != nil {
 		raw.LogLevel = *svc.LogLevel
 	}
-	if svc.IPv6 != nil {
+	if !svc.followsSource("ipv6") && svc.IPv6 != nil {
 		raw.IPv6 = *svc.IPv6
 	}
-	if svc.SnifferEnabled != nil {
+	if !svc.followsSource("sniffer") && svc.Sniffer != nil {
+		raw.Sniffer = *svc.Sniffer
+	}
+	if !svc.followsSource("sniffer-enabled") && svc.SnifferEnabled != nil {
 		raw.Sniffer.Enable = *svc.SnifferEnabled
 	}
-	if svc.TCPConcurrent != nil {
+	if !svc.followsSource("tcp-concurrent") && svc.TCPConcurrent != nil {
 		raw.TCPConcurrent = *svc.TCPConcurrent
 	}
-	if svc.FindProcessMode != nil {
+	if !svc.followsSource("find-process-mode") && svc.FindProcessMode != nil {
 		raw.FindProcessMode = *svc.FindProcessMode
 	}
-	if svc.Interface != nil {
+	if !svc.followsSource("interface-name") && svc.Interface != nil {
 		raw.Interface = *svc.Interface
 	}
 
-	if svc.Tun != nil {
+	if !svc.followsSource("unified-delay") && svc.UnifiedDelay != nil {
+		raw.UnifiedDelay = *svc.UnifiedDelay
+	}
+	if !svc.followsSource("routing-mark") && svc.RoutingMark != nil {
+		raw.RoutingMark = *svc.RoutingMark
+	}
+	if !svc.followsSource("global-ua") && svc.GlobalUA != nil {
+		raw.GlobalUA = *svc.GlobalUA
+	}
+	if !svc.followsSource("etag-support") && svc.ETagSupport != nil {
+		raw.ETagSupport = *svc.ETagSupport
+	}
+	if !svc.followsSource("keep-alive-idle") && svc.KeepAliveIdle != nil {
+		raw.KeepAliveIdle = *svc.KeepAliveIdle
+	}
+	if !svc.followsSource("keep-alive-interval") && svc.KeepAliveInterval != nil {
+		raw.KeepAliveInterval = *svc.KeepAliveInterval
+	}
+	if !svc.followsSource("disable-keep-alive") && svc.DisableKeepAlive != nil {
+		raw.DisableKeepAlive = *svc.DisableKeepAlive
+	}
+	if !svc.followsSource("geo-auto-update") && svc.GeoAutoUpdate != nil {
+		raw.GeoAutoUpdate = *svc.GeoAutoUpdate
+	}
+	if !svc.followsSource("geo-update-interval") && svc.GeoUpdateInterval != nil {
+		raw.GeoUpdateInterval = *svc.GeoUpdateInterval
+	}
+	if !svc.followsSource("geodata-mode") && svc.GeodataMode != nil {
+		raw.GeodataMode = *svc.GeodataMode
+	}
+	if !svc.followsSource("geodata-loader") && svc.GeodataLoader != nil {
+		raw.GeodataLoader = *svc.GeodataLoader
+	}
+	if !svc.followsSource("geosite-matcher") && svc.GeositeMatcher != nil {
+		raw.GeositeMatcher = *svc.GeositeMatcher
+	}
+	if !svc.followsSource("dns") && svc.DNS != nil {
+		raw.DNS = *svc.DNS
+	}
+	if !svc.followsSource("hosts") && svc.Hosts != nil {
+		raw.Hosts = *svc.Hosts
+	}
+	if !svc.followsSource("tunnels") && svc.Tunnels != nil {
+		raw.Tunnels = *svc.Tunnels
+	}
+
+	if !svc.followsSource("tun") && svc.Tun != nil {
 		raw.Tun = *svc.Tun
 	}
-	if svc.IPTables != nil {
+	if !svc.followsSource("iptables") && svc.IPTables != nil {
 		raw.IPTables = *svc.IPTables
 	}
-	if svc.Listeners != nil {
+	if !svc.followsSource("listeners") && svc.Listeners != nil {
 		raw.Listeners = *svc.Listeners
 	}
-	if svc.TuicServer != nil {
+	if !svc.followsSource("tuic-server") && svc.TuicServer != nil {
 		raw.TuicServer = *svc.TuicServer
 	}
-	if svc.Port != nil {
+	if !svc.followsSource("port") && svc.Port != nil {
 		raw.Port = *svc.Port
 	}
-	if svc.SocksPort != nil {
+	if !svc.followsSource("socks-port") && svc.SocksPort != nil {
 		raw.SocksPort = *svc.SocksPort
 	}
-	if svc.RedirPort != nil {
+	if !svc.followsSource("redir-port") && svc.RedirPort != nil {
 		raw.RedirPort = *svc.RedirPort
 	}
-	if svc.TProxyPort != nil {
+	if !svc.followsSource("tproxy-port") && svc.TProxyPort != nil {
 		raw.TProxyPort = *svc.TProxyPort
 	}
-	if svc.MixedPort != nil {
+	if !svc.followsSource("mixed-port") && svc.MixedPort != nil {
 		raw.MixedPort = *svc.MixedPort
 	}
-	if svc.ShadowSocksConfig != nil {
+	if !svc.followsSource("ss-config") && svc.ShadowSocksConfig != nil {
 		raw.ShadowSocksConfig = *svc.ShadowSocksConfig
 	}
-	if svc.VmessConfig != nil {
+	if !svc.followsSource("vmess-config") && svc.VmessConfig != nil {
 		raw.VmessConfig = *svc.VmessConfig
 	}
-	if svc.InboundTfo != nil {
+	if !svc.followsSource("inbound-tfo") && svc.InboundTfo != nil {
 		raw.InboundTfo = *svc.InboundTfo
 	}
-	if svc.InboundMPTCP != nil {
+	if !svc.followsSource("inbound-mptcp") && svc.InboundMPTCP != nil {
 		raw.InboundMPTCP = *svc.InboundMPTCP
 	}
-	if svc.Authentication != nil {
+	if !svc.followsSource("authentication") && svc.Authentication != nil {
 		raw.Authentication = *svc.Authentication
 	}
-	if svc.SkipAuthPrefixes != nil {
+	if !svc.followsSource("skip-auth-prefixes") && svc.SkipAuthPrefixes != nil {
 		raw.SkipAuthPrefixes = *svc.SkipAuthPrefixes
 	}
-	if svc.LanAllowedIPs != nil {
+	if !svc.followsSource("lan-allowed-ips") && svc.LanAllowedIPs != nil {
 		raw.LanAllowedIPs = *svc.LanAllowedIPs
 	}
-	if svc.LanDisAllowedIPs != nil {
+	if !svc.followsSource("lan-disallowed-ips") && svc.LanDisAllowedIPs != nil {
 		raw.LanDisAllowedIPs = *svc.LanDisAllowedIPs
 	}
-	if svc.AllowLan != nil {
+	if !svc.followsSource("allow-lan") && svc.AllowLan != nil {
 		raw.AllowLan = *svc.AllowLan
 	}
-	if svc.BindAddress != nil {
+	if !svc.followsSource("bind-address") && svc.BindAddress != nil {
 		raw.BindAddress = *svc.BindAddress
 	}
-	if svc.Profile != nil {
+	if !svc.followsSource("profile") && svc.Profile != nil {
 		raw.Profile = *svc.Profile
 	}
-	if svc.GeoXUrl != nil {
+	if !svc.followsSource("geox-url") && svc.GeoXUrl != nil {
 		raw.GeoXUrl = *svc.GeoXUrl
 	}
-	if svc.Experimental != nil {
+	if !svc.followsSource("experimental") && svc.Experimental != nil {
 		raw.Experimental = *svc.Experimental
 	}
-	if svc.NTP != nil {
+	if !svc.followsSource("ntp") && svc.NTP != nil {
 		raw.NTP = *svc.NTP
 	}
-	if svc.ClashForAndroid != nil {
+	if !svc.followsSource("clash-for-android") && svc.ClashForAndroid != nil {
 		raw.ClashForAndroid = *svc.ClashForAndroid
 	}
 }
@@ -496,6 +727,22 @@ func (svc *ServiceConfig) ActiveSource() (*ConfigSource, bool) {
 func (svc *ServiceConfig) NormalizeAndValidate(homeDir, defaultLocalPath string) error {
 	if svc == nil {
 		return errors.New("nil service config")
+	}
+	if len(svc.FollowSource) > 0 {
+		seenFollow := make(map[string]struct{}, len(svc.FollowSource))
+		normalized := svc.FollowSource[:0]
+		for _, key := range svc.FollowSource {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			if _, ok := seenFollow[key]; ok {
+				continue
+			}
+			seenFollow[key] = struct{}{}
+			normalized = append(normalized, key)
+		}
+		svc.FollowSource = normalized
 	}
 	if svc.ExternalUI != "" {
 		resolved := C.Path.Resolve(svc.ExternalUI)

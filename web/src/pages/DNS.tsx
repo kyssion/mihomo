@@ -1,12 +1,136 @@
-import { useState, type FormEvent } from 'react';
-import { Database, Eraser, Globe2, Search } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Eraser,
+  Globe2,
+  RotateCcw,
+  Save,
+  Search,
+  Settings2,
+} from 'lucide-react';
 import { api } from '../lib/api';
-import { DNS_STATUS_NAMES, RR_TYPE_NAMES, classNames } from '../lib/format';
+import { DNS_STATUS_NAMES, RR_TYPE_NAMES, classNames, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
-import { Badge, Card, EmptyState, Spinner } from '../components/ui';
-import type { DNSRecord, DNSResponse } from '../types';
+import { Badge, Card, EmptyState, Field, Spinner, SwitchRow } from '../components/ui';
+import type { DNSRecord, DNSResponse, DnsConfig, ServiceResponse } from '../types';
 
 const QUERY_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SOA', 'PTR', 'SRV', 'HTTPS', 'SVCB', 'CAA', 'ANY'];
+
+interface DnsForm {
+  enable: boolean;
+  enhancedMode: string;
+  fakeIpRange: string;
+  fakeIpRange6: string;
+  fakeIpFilter: string;
+  fakeIpFilterMode: string;
+  fakeIpTtl: string;
+  fakeIpDisableMapping: boolean;
+  nameserver: string;
+  fallback: string;
+  defaultNameserver: string;
+  proxyServerNameserver: string;
+  directNameserver: string;
+  listen: string;
+  listenRoutingMark: string;
+  cacheAlgorithm: string;
+  cacheMaxSize: string;
+  preferH3: boolean;
+  ipv6: boolean;
+  useHosts: boolean;
+  useSystemHosts: boolean;
+  respectRules: boolean;
+  fallbackLazyQuery: boolean;
+  directFollowPolicy: boolean;
+  nameserverPolicy: string;
+  fallbackFilterGeoip: boolean;
+  fallbackFilterGeoipCode: string;
+  fallbackFilterIpcidr: string;
+  fallbackFilterDomain: string;
+  fallbackFilterGeosite: string;
+}
+
+const DEFAULT_DNS: DnsConfig = {
+  enable: false,
+  'prefer-h3': false,
+  ipv6: false,
+  'ipv6-timeout': 100,
+  'use-hosts': true,
+  'use-system-hosts': true,
+  'respect-rules': false,
+  nameserver: ['https://doh.pub/dns-query', 'tls://223.5.5.5:853'],
+  fallback: [],
+  'fallback-filter': {
+    geoip: true,
+    'geoip-code': 'CN',
+    ipcidr: [],
+    domain: [],
+    geosite: [],
+  },
+  'fallback-lazy-query': false,
+  listen: '',
+  'listen-routing-mark': 0,
+  'enhanced-mode': 'redir-host',
+  'fake-ip-range': '198.18.0.1/16',
+  'fake-ip-range6': '',
+  'fake-ip-filter': ['dns.msftncsi.com', 'www.msftncsi.com', 'www.msftconnecttest.com'],
+  'fake-ip-filter-mode': 'blacklist',
+  'fake-ip-disable-mapping': false,
+  'fake-ip-ttl': 1,
+  'default-nameserver': ['114.114.114.114', '223.5.5.5', '8.8.8.8', '1.0.0.1'],
+  'cache-algorithm': '',
+  'cache-max-size': 0,
+  'nameserver-policy': null,
+  'proxy-server-nameserver': [],
+  'direct-nameserver': [],
+  'direct-nameserver-follow-policy': false,
+};
+
+function joinLines(values: string[] | null | undefined): string {
+  return (values ?? []).join('\n');
+}
+
+function toNumber(value: string): number {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function dnsFormFrom(base: DnsConfig): DnsForm {
+  const policy = base['nameserver-policy'];
+  return {
+    enable: !!base.enable,
+    enhancedMode: base['enhanced-mode'] || 'redir-host',
+    fakeIpRange: base['fake-ip-range'] ?? '',
+    fakeIpRange6: base['fake-ip-range6'] ?? '',
+    fakeIpFilter: joinLines(base['fake-ip-filter']),
+    fakeIpFilterMode: base['fake-ip-filter-mode'] || 'blacklist',
+    fakeIpTtl: String(base['fake-ip-ttl'] ?? 1),
+    fakeIpDisableMapping: !!base['fake-ip-disable-mapping'],
+    nameserver: joinLines(base.nameserver),
+    fallback: joinLines(base.fallback),
+    defaultNameserver: joinLines(base['default-nameserver']),
+    proxyServerNameserver: joinLines(base['proxy-server-nameserver']),
+    directNameserver: joinLines(base['direct-nameserver']),
+    listen: base.listen ?? '',
+    listenRoutingMark: String(base['listen-routing-mark'] ?? 0),
+    cacheAlgorithm: base['cache-algorithm'] ?? '',
+    cacheMaxSize: String(base['cache-max-size'] ?? 0),
+    preferH3: !!base['prefer-h3'],
+    ipv6: !!base.ipv6,
+    useHosts: base['use-hosts'] !== false,
+    useSystemHosts: base['use-system-hosts'] !== false,
+    respectRules: !!base['respect-rules'],
+    fallbackLazyQuery: !!base['fallback-lazy-query'],
+    directFollowPolicy: !!base['direct-nameserver-follow-policy'],
+    nameserverPolicy: policy && typeof policy === 'object' && Object.keys(policy).length > 0 ? JSON.stringify(policy, null, 2) : '',
+    fallbackFilterGeoip: base['fallback-filter']?.geoip !== false,
+    fallbackFilterGeoipCode: base['fallback-filter']?.['geoip-code'] ?? 'CN',
+    fallbackFilterIpcidr: joinLines(base['fallback-filter']?.ipcidr),
+    fallbackFilterDomain: joinLines(base['fallback-filter']?.domain),
+    fallbackFilterGeosite: joinLines(base['fallback-filter']?.geosite),
+  };
+}
 
 function recordTypeName(type: number): string {
   return RR_TYPE_NAMES[type] ?? String(type);
@@ -46,13 +170,143 @@ function RecordTable({ title, records }: { title: string; records?: DNSRecord[] 
 }
 
 export function DNSPage() {
-  const { toast } = useApp();
+  const { toast, refreshConfig } = useApp();
   const [name, setName] = useState('www.google.com');
   const [type, setType] = useState('A');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<DNSResponse | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+
+  const [serviceInfo, setServiceInfo] = useState<ServiceResponse | null>(null);
+  const [dnsBase, setDnsBase] = useState<DnsConfig>(DEFAULT_DNS);
+  const [dnsForm, setDnsForm] = useState<DnsForm>(() => dnsFormFrom(DEFAULT_DNS));
+  const [showDnsConfig, setShowDnsConfig] = useState(false);
+  const [showDnsAdvanced, setShowDnsAdvanced] = useState(false);
+  const [applyAfterSave, setApplyAfterSave] = useState(true);
+  const [dnsPolicyError, setDnsPolicyError] = useState('');
+
+  const syncDnsForm = (data: ServiceResponse) => {
+    const serviceDns = data.service?.dns ?? null;
+    const effectiveDns = data.effective?.dns ?? null;
+    const base: DnsConfig = serviceDns ?? effectiveDns ?? DEFAULT_DNS;
+    setDnsBase(base);
+    setDnsForm(dnsFormFrom(base));
+    setDnsPolicyError('');
+  };
+
+  const loadService = async (syncForm = false) => {
+    try {
+      const data = await api.get<ServiceResponse>('/service');
+      setServiceInfo(data);
+      if (syncForm) syncDnsForm(data);
+    } catch {
+      // keep last known state; query page still works
+    }
+  };
+
+  useEffect(() => {
+    void loadService(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const isOverride = serviceInfo?.service?.dns != null;
+  const effectiveDns = dnsBase;
+
+  const updateDns = <K extends keyof DnsForm>(key: K, value: DnsForm[K]) => {
+    setDnsForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const openDnsConfig = () => {
+    if (!showDnsConfig && serviceInfo) {
+      syncDnsForm(serviceInfo);
+    }
+    setShowDnsConfig((value) => !value);
+  };
+
+  const saveDnsConfig = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!dnsForm) return;
+    let policy: Record<string, unknown> | null = null;
+    const rawPolicy = dnsForm.nameserverPolicy.trim();
+    if (rawPolicy) {
+      try {
+        const parsed = JSON.parse(rawPolicy);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('必须是 JSON 对象');
+        }
+        policy = parsed as Record<string, unknown>;
+      } catch (err) {
+        const message = `nameserver-policy 不是合法 JSON 对象：${(err as Error).message}`;
+        setDnsPolicyError(message);
+        toast(message, 'error');
+        return;
+      }
+    }
+    setDnsPolicyError('');
+    const baseFilter = dnsBase['fallback-filter'] ?? DEFAULT_DNS['fallback-filter'];
+    const payload: DnsConfig = {
+      ...dnsBase,
+      enable: dnsForm.enable,
+      'enhanced-mode': dnsForm.enhancedMode,
+      'fake-ip-range': dnsForm.fakeIpRange.trim(),
+      'fake-ip-range6': dnsForm.fakeIpRange6.trim(),
+      'fake-ip-filter': splitLines(dnsForm.fakeIpFilter),
+      'fake-ip-filter-mode': dnsForm.fakeIpFilterMode,
+      'fake-ip-disable-mapping': dnsForm.fakeIpDisableMapping,
+      'fake-ip-ttl': toNumber(dnsForm.fakeIpTtl),
+      nameserver: splitLines(dnsForm.nameserver),
+      fallback: splitLines(dnsForm.fallback),
+      'default-nameserver': splitLines(dnsForm.defaultNameserver),
+      'proxy-server-nameserver': splitLines(dnsForm.proxyServerNameserver),
+      'direct-nameserver': splitLines(dnsForm.directNameserver),
+      'direct-nameserver-follow-policy': dnsForm.directFollowPolicy,
+      'nameserver-policy': policy,
+      listen: dnsForm.listen.trim(),
+      'listen-routing-mark': toNumber(dnsForm.listenRoutingMark),
+      'cache-algorithm': dnsForm.cacheAlgorithm.trim(),
+      'cache-max-size': toNumber(dnsForm.cacheMaxSize),
+      'prefer-h3': dnsForm.preferH3,
+      ipv6: dnsForm.ipv6,
+      'use-hosts': dnsForm.useHosts,
+      'use-system-hosts': dnsForm.useSystemHosts,
+      'respect-rules': dnsForm.respectRules,
+      'fallback-lazy-query': dnsForm.fallbackLazyQuery,
+      'fallback-filter': {
+        ...baseFilter,
+        geoip: dnsForm.fallbackFilterGeoip,
+        'geoip-code': dnsForm.fallbackFilterGeoipCode.trim() || 'CN',
+        ipcidr: splitLines(dnsForm.fallbackFilterIpcidr),
+        domain: splitLines(dnsForm.fallbackFilterDomain),
+        geosite: splitLines(dnsForm.fallbackFilterGeosite),
+      },
+    };
+    setBusy('save-dns');
+    try {
+      await api.patch('/service', { dns: payload, apply: applyAfterSave });
+      toast(applyAfterSave ? 'DNS 配置已保存并应用' : 'DNS 配置已保存（尚未应用到运行配置）', 'success');
+      await loadService(true);
+      if (applyAfterSave) await refreshConfig();
+    } catch (err) {
+      toast((err as Error).message || '保存 DNS 配置失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const resetDnsOverride = async () => {
+    setBusy('reset-dns');
+    try {
+      await api.patch('/service', { reset: ['dns'], apply: true });
+      toast('DNS 配置已恢复为跟随当前配置源', 'success');
+      await loadService(true);
+      await refreshConfig();
+    } catch (err) {
+      toast((err as Error).message || '恢复跟随配置源失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const query = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -92,6 +346,344 @@ export function DNSPage() {
 
   return (
     <div className="page-stack">
+      <Card
+        title={
+          <span className="title-with-icon">
+            <Settings2 size={18} /> DNS 配置
+          </span>
+        }
+        subtitle="编辑本地 DNS 覆盖配置（写入 service.yaml，优先于当前配置源并永久生效）"
+        actions={
+          <div className="card-actions">
+            <Badge tone={isOverride ? 'accent' : 'info'}>{isOverride ? '本地覆盖' : '跟随配置源'}</Badge>
+            {isOverride && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={busy !== null}
+                onClick={() => void resetDnsOverride()}
+              >
+                {busy === 'reset-dns' ? <Spinner size={14} /> : <RotateCcw size={14} />}
+                跟随配置源
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={openDnsConfig}>
+              {showDnsConfig ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              {showDnsConfig ? '收起配置' : '展开配置'}
+            </button>
+          </div>
+        }
+      >
+        <div className="service-summary-grid">
+          <div className="info-cell">
+            <span>状态</span>
+            <strong>
+              <Badge tone={effectiveDns.enable ? 'success' : 'neutral'}>{effectiveDns.enable ? '已启用' : '未启用'}</Badge>
+            </strong>
+          </div>
+          <div className="info-cell">
+            <span>增强模式</span>
+            <strong className="mono">{effectiveDns['enhanced-mode'] || '—'}</strong>
+          </div>
+          <div className="info-cell">
+            <span>上游 DNS</span>
+            <strong className="mono ellipsis" title={(effectiveDns.nameserver ?? []).join(', ')}>
+              {(effectiveDns.nameserver ?? []).join(', ') || '—'}
+            </strong>
+          </div>
+          <div className="info-cell">
+            <span>Fake-IP 网段</span>
+            <strong className="mono">{effectiveDns['fake-ip-range'] || '—'}</strong>
+          </div>
+        </div>
+        {showDnsConfig && (
+          <form className="settings-form dns-config-form" onSubmit={saveDnsConfig}>
+            <div className="form-section">
+              <SwitchRow
+                title="启用内置 DNS 解析"
+                description="关闭后内核不提供 DNS 解析服务，仅代理连接可正常工作"
+                checked={dnsForm.enable}
+                onChange={(value) => updateDns('enable', value)}
+              />
+              <div className="form-grid">
+                <Field label="增强模式 (enhanced-mode)" hint="fake-ip 返回虚拟 IP；redir-host 通过映射还原域名">
+                  <select
+                    className="select"
+                    value={dnsForm.enhancedMode}
+                    onChange={(event) => updateDns('enhancedMode', event.target.value)}
+                  >
+                    <option value="redir-host">redir-host</option>
+                    <option value="fake-ip">fake-ip</option>
+                    <option value="normal">normal</option>
+                  </select>
+                </Field>
+                <Field label="监听地址 (listen)" hint="例如 0.0.0.0:1053 或 127.0.0.1:1053；留空不监听">
+                  <input
+                    className="input mono"
+                    value={dnsForm.listen}
+                    onChange={(event) => updateDns('listen', event.target.value)}
+                    placeholder="0.0.0.0:1053"
+                  />
+                </Field>
+                <Field label="Fake-IP 网段" hint="默认 198.18.0.1/16">
+                  <input
+                    className="input mono"
+                    value={dnsForm.fakeIpRange}
+                    onChange={(event) => updateDns('fakeIpRange', event.target.value)}
+                    placeholder="198.18.0.1/16"
+                  />
+                </Field>
+                <Field label="Fake-IP TTL（秒）">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={dnsForm.fakeIpTtl}
+                    onChange={(event) => updateDns('fakeIpTtl', event.target.value)}
+                  />
+                </Field>
+              </div>
+            </div>
+
+            <div className="form-section">
+              <h4>上游 DNS</h4>
+              <div className="form-grid">
+                <Field label="默认上游 (nameserver)" hint="每行一个，支持 UDP / DoH / DoT / DoQ 等；启用 DNS 时不能为空">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={4}
+                    value={dnsForm.nameserver}
+                    onChange={(event) => updateDns('nameserver', event.target.value)}
+                    placeholder={'https://doh.pub/dns-query\ntls://223.5.5.5:853'}
+                  />
+                </Field>
+                <Field label="Fallback 上游 (fallback)" hint="每行一个，按 fallback-filter 条件使用">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={4}
+                    value={dnsForm.fallback}
+                    onChange={(event) => updateDns('fallback', event.target.value)}
+                    placeholder="tls://8.8.8.8:853"
+                  />
+                </Field>
+                <Field label="默认 DNS (default-nameserver)" hint="每行一个，用于解析其他 DNS 服务器域名，必须是 IP">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={dnsForm.defaultNameserver}
+                    onChange={(event) => updateDns('defaultNameserver', event.target.value)}
+                  />
+                </Field>
+                <Field label="代理解析上游 (proxy-server-nameserver)" hint="每行一个，解析代理节点域名时使用">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={dnsForm.proxyServerNameserver}
+                    onChange={(event) => updateDns('proxyServerNameserver', event.target.value)}
+                  />
+                </Field>
+                <Field label="直连解析上游 (direct-nameserver)" hint="每行一个，直连出站解析域名时使用">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={dnsForm.directNameserver}
+                    onChange={(event) => updateDns('directNameserver', event.target.value)}
+                  />
+                </Field>
+                <Field label="域名解析策略 (nameserver-policy)" hint="JSON 对象，键为域名/规则集，值为单个上游或上游数组">
+                  <textarea
+                    className={classNames('textarea textarea-sm code-textarea', dnsPolicyError && 'input-error')}
+                    rows={4}
+                    value={dnsForm.nameserverPolicy}
+                    onChange={(event) => {
+                      updateDns('nameserverPolicy', event.target.value);
+                      setDnsPolicyError('');
+                    }}
+                    placeholder={'{\n  "geosite:cn": ["223.5.5.5"],\n  "example.com": "https://doh.pub/dns-query"\n}'}
+                    spellCheck={false}
+                  />
+                </Field>
+              </div>
+              {dnsPolicyError && <div className="form-error">{dnsPolicyError}</div>}
+            </div>
+
+            <div className="form-section">
+              <h4>Fake-IP 过滤与缓存</h4>
+              <div className="form-grid">
+                <Field label="Fake-IP 过滤列表 (fake-ip-filter)" hint="每行一个域名或规则，例如 geosite:cn、+.lan、*.msftconnecttest.com">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={4}
+                    value={dnsForm.fakeIpFilter}
+                    onChange={(event) => updateDns('fakeIpFilter', event.target.value)}
+                  />
+                </Field>
+                <div className="form-grid form-grid-compact">
+                  <Field label="过滤模式 (fake-ip-filter-mode)">
+                    <select
+                      className="select"
+                      value={dnsForm.fakeIpFilterMode}
+                      onChange={(event) => updateDns('fakeIpFilterMode', event.target.value)}
+                    >
+                      <option value="blacklist">blacklist - 列表内不使用 Fake-IP</option>
+                      <option value="whitelist">whitelist - 仅列表内使用 Fake-IP</option>
+                      <option value="rule">rule - 规则表达式</option>
+                    </select>
+                  </Field>
+                  <Field label="缓存算法 (cache-algorithm)" hint="例如 lru / arc / simple，留空使用默认">
+                    <input
+                      className="input"
+                      value={dnsForm.cacheAlgorithm}
+                      onChange={(event) => updateDns('cacheAlgorithm', event.target.value)}
+                      placeholder="lru"
+                    />
+                  </Field>
+                  <Field label="缓存最大条数 (cache-max-size)" hint="0 使用默认值">
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      value={dnsForm.cacheMaxSize}
+                      onChange={(event) => updateDns('cacheMaxSize', event.target.value)}
+                    />
+                  </Field>
+                </div>
+              </div>
+              <div className="switch-grid">
+                <SwitchRow
+                  title="优先 HTTP/3 (prefer-h3)"
+                  description="DoH/DoT 上游优先使用 HTTP/3"
+                  checked={dnsForm.preferH3}
+                  onChange={(value) => updateDns('preferH3', value)}
+                />
+                <SwitchRow
+                  title="启用 IPv6 解析"
+                  description="允许 DNS 解析 AAAA 记录"
+                  checked={dnsForm.ipv6}
+                  onChange={(value) => updateDns('ipv6', value)}
+                />
+                <SwitchRow
+                  title="使用 Hosts (use-hosts)"
+                  description="解析时优先使用 hosts 配置"
+                  checked={dnsForm.useHosts}
+                  onChange={(value) => updateDns('useHosts', value)}
+                />
+                <SwitchRow
+                  title="使用系统 Hosts (use-system-hosts)"
+                  description="解析时读取系统 hosts 文件"
+                  checked={dnsForm.useSystemHosts}
+                  onChange={(value) => updateDns('useSystemHosts', value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-section">
+              <button type="button" className="collapse-btn" onClick={() => setShowDnsAdvanced((value) => !value)}>
+                {showDnsAdvanced ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                高级 DNS 选项（Fallback 过滤、Fake-IP 细节、直连策略）
+              </button>
+              {showDnsAdvanced && (
+                <div className="advanced-grid">
+                  <Field label="Fake-IP IPv6 网段 (fake-ip-range6)" hint="留空使用默认值">
+                    <input
+                      className="input mono"
+                      value={dnsForm.fakeIpRange6}
+                      onChange={(event) => updateDns('fakeIpRange6', event.target.value)}
+                    />
+                  </Field>
+                  <Field label="DNS 监听路由标记 (listen-routing-mark)" hint="0 不设置，Linux 下用于策略路由">
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      value={dnsForm.listenRoutingMark}
+                      onChange={(event) => updateDns('listenRoutingMark', event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Fallback CIDR 列表 (fallback-filter.ipcidr)" hint="每行一个 CIDR">
+                    <textarea
+                      className="textarea textarea-sm"
+                      rows={3}
+                      value={dnsForm.fallbackFilterIpcidr}
+                      onChange={(event) => updateDns('fallbackFilterIpcidr', event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Fallback 域名列表 (fallback-filter.domain)" hint="每行一个域名规则">
+                    <textarea
+                      className="textarea textarea-sm"
+                      rows={3}
+                      value={dnsForm.fallbackFilterDomain}
+                      onChange={(event) => updateDns('fallbackFilterDomain', event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Fallback GeoSite (fallback-filter.geosite)" hint="每行一个 geosite 名称">
+                    <textarea
+                      className="textarea textarea-sm"
+                      rows={3}
+                      value={dnsForm.fallbackFilterGeosite}
+                      onChange={(event) => updateDns('fallbackFilterGeosite', event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Fallback GeoIP 代码 (fallback-filter.geoip-code)">
+                    <input
+                      className="input mono"
+                      value={dnsForm.fallbackFilterGeoipCode}
+                      onChange={(event) => updateDns('fallbackFilterGeoipCode', event.target.value)}
+                      placeholder="CN"
+                    />
+                  </Field>
+                  <div className="switch-column">
+                    <SwitchRow
+                      title="Fallback 使用 GeoIP (fallback-filter.geoip)"
+                      description="按 GeoIP 结果决定是否切换 Fallback 上游"
+                      checked={dnsForm.fallbackFilterGeoip}
+                      onChange={(value) => updateDns('fallbackFilterGeoip', value)}
+                    />
+                    <SwitchRow
+                      title="遵循规则解析 (respect-rules)"
+                      description="遵循规则决定 DNS 查询走代理还是直连"
+                      checked={dnsForm.respectRules}
+                      onChange={(value) => updateDns('respectRules', value)}
+                    />
+                    <SwitchRow
+                      title="Fallback 延迟查询 (fallback-lazy-query)"
+                      description="先查主上游，失败后再查 Fallback"
+                      checked={dnsForm.fallbackLazyQuery}
+                      onChange={(value) => updateDns('fallbackLazyQuery', value)}
+                    />
+                    <SwitchRow
+                      title="禁用 Fake-IP 映射 (fake-ip-disable-mapping)"
+                      description="不保留 Fake-IP 与真实域名的映射关系"
+                      checked={dnsForm.fakeIpDisableMapping}
+                      onChange={(value) => updateDns('fakeIpDisableMapping', value)}
+                    />
+                    <SwitchRow
+                      title="直连 DNS 遵循策略 (direct-nameserver-follow-policy)"
+                      description="direct-nameserver 同时遵循 nameserver-policy"
+                      checked={dnsForm.directFollowPolicy}
+                      onChange={(value) => updateDns('directFollowPolicy', value)}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="form-actions">
+              <button type="submit" className="btn btn-primary" disabled={busy !== null}>
+                {busy === 'save-dns' ? <Spinner /> : <Save size={15} />}
+                保存 DNS 配置
+              </button>
+              <label className="check-row check-row-inline">
+                <input
+                  type="checkbox"
+                  checked={applyAfterSave}
+                  onChange={(event) => setApplyAfterSave(event.target.checked)}
+                />
+                <span>保存后立即重载当前配置源使其生效</span>
+              </label>
+              <span className="muted">取消勾选仅写入 service.yaml，下次重载或重启后生效</span>
+            </div>
+          </form>
+        )}
+      </Card>
+
       <Card
         title="DNS 查询"
         subtitle="使用当前配置的 DNS 解析器查询域名记录"

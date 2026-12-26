@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Power,
   RefreshCw,
   Save,
   Server,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { usePoll } from '../lib/hooks';
-import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL } from '../lib/format';
+import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
 import type { ConfigSource, ServiceConfigInfo, ServiceResponse, SourceStatus } from '../types';
@@ -40,11 +41,23 @@ interface SourceForm {
 
 interface ServiceForm {
   externalController: string;
+  externalControllerTLS: string;
+  externalControllerUnix: string;
+  externalControllerPipe: string;
+  externalControllerRoutingMark: string;
+  corsAllowOrigins: string;
+  corsAllowPrivateNetwork: boolean;
   secret: string;
   externalUI: string;
   externalUIName: string;
   externalUIURL: string;
   externalDohServer: string;
+  tlsCertificate: string;
+  tlsPrivateKey: string;
+  tlsClientAuthType: string;
+  tlsClientAuthCert: string;
+  tlsEchKey: string;
+  tlsCustomTrust: string;
 }
 
 function emptyForm(): SourceForm {
@@ -95,11 +108,26 @@ function parseHeaders(text: string): Record<string, string> {
 function serviceFormFrom(service: ServiceConfigInfo): ServiceForm {
   return {
     externalController: service['external-controller'] ?? '',
+    externalControllerTLS: service['external-controller-tls'] ?? '',
+    externalControllerUnix: service['external-controller-unix'] ?? '',
+    externalControllerPipe: service['external-controller-pipe'] ?? '',
+    externalControllerRoutingMark:
+      service['external-controller-routing-mark'] !== undefined
+        ? String(service['external-controller-routing-mark'])
+        : '0',
+    corsAllowOrigins: (service['external-controller-cors']?.['allow-origins'] ?? []).join('\n'),
+    corsAllowPrivateNetwork: service['external-controller-cors']?.['allow-private-network'] ?? true,
     secret: service.secret ?? '',
     externalUI: service['external-ui'] ?? '',
     externalUIName: service['external-ui-name'] ?? '',
     externalUIURL: service['external-ui-url'] ?? '',
     externalDohServer: service['external-doh-server'] ?? '',
+    tlsCertificate: service.tls?.certificate ?? '',
+    tlsPrivateKey: service.tls?.['private-key'] ?? '',
+    tlsClientAuthType: service.tls?.['client-auth-type'] ?? '',
+    tlsClientAuthCert: service.tls?.['client-auth-cert'] ?? '',
+    tlsEchKey: service.tls?.['ech-key'] ?? '',
+    tlsCustomTrust: (service.tls?.['custom-certifactes'] ?? []).join('\n'),
   };
 }
 
@@ -115,20 +143,27 @@ export function SourcesPage() {
   const [form, setForm] = useState<SourceForm>(emptyForm());
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [serviceForm, setServiceForm] = useState<ServiceForm>({
     externalController: '',
+    externalControllerTLS: '',
+    externalControllerUnix: '',
+    externalControllerPipe: '',
+    externalControllerRoutingMark: '0',
+    corsAllowOrigins: '*',
+    corsAllowPrivateNetwork: true,
     secret: '',
     externalUI: '',
     externalUIName: '',
     externalUIURL: '',
     externalDohServer: '',
+    tlsCertificate: '',
+    tlsPrivateKey: '',
+    tlsClientAuthType: '',
+    tlsClientAuthCert: '',
+    tlsEchKey: '',
+    tlsCustomTrust: '',
   });
-
-  useEffect(() => {
-    if (data?.service) {
-      setServiceForm(serviceFormFrom(data.service));
-    }
-  }, [data?.service]);
 
   const openAddSource = () => {
     setEditingName(null);
@@ -230,17 +265,34 @@ export function SourcesPage() {
 
   const saveService = async (event: FormEvent) => {
     event.preventDefault();
+    const routingMark = Number.parseInt(serviceForm.externalControllerRoutingMark, 10);
     setBusy('save-service');
     try {
       await api.put('/service', {
         'external-controller': serviceForm.externalController.trim(),
+        'external-controller-tls': serviceForm.externalControllerTLS.trim(),
+        'external-controller-unix': serviceForm.externalControllerUnix.trim(),
+        'external-controller-pipe': serviceForm.externalControllerPipe.trim(),
+        'external-controller-routing-mark': Number.isFinite(routingMark) ? routingMark : 0,
+        'external-controller-cors': {
+          'allow-origins': splitLines(serviceForm.corsAllowOrigins),
+          'allow-private-network': serviceForm.corsAllowPrivateNetwork,
+        },
         secret: serviceForm.secret,
         'external-ui': serviceForm.externalUI.trim(),
         'external-ui-name': serviceForm.externalUIName.trim(),
         'external-ui-url': serviceForm.externalUIURL.trim(),
         'external-doh-server': serviceForm.externalDohServer.trim(),
+        tls: {
+          certificate: serviceForm.tlsCertificate.trim(),
+          'private-key': serviceForm.tlsPrivateKey.trim(),
+          'client-auth-type': serviceForm.tlsClientAuthType.trim(),
+          'client-auth-cert': serviceForm.tlsClientAuthCert.trim(),
+          'ech-key': serviceForm.tlsEchKey.trim(),
+          'custom-certifactes': splitLines(serviceForm.tlsCustomTrust),
+        },
       });
-      toast('服务配置已保存，控制面/密钥/前端地址变更需重启内核后生效', 'success');
+      toast('服务配置已保存，控制面监听/密钥/前端/TLS 变更需重启内核后生效', 'success');
       setServiceModalOpen(false);
       poll.refresh();
     } catch (err) {
@@ -250,7 +302,27 @@ export function SourcesPage() {
     }
   };
 
+  const restartCore = async () => {
+    setConfirmRestart(false);
+    setBusy('restart');
+    try {
+      await api.post('/restart');
+      toast('已发送重启指令', 'success');
+    } catch (err) {
+      toast((err as Error).message || '重启失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const service = data?.service;
+
+  const openServiceModal = () => {
+    if (service) {
+      setServiceForm(serviceFormFrom(service));
+    }
+    setServiceModalOpen(true);
+  };
 
   return (
     <div className="page-stack">
@@ -262,9 +334,19 @@ export function SourcesPage() {
         }
         subtitle="控制面、API 密钥、前端地址与配置源本身只来自本地 service.yaml，远程 Clash YAML 无法覆盖"
         actions={
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setServiceModalOpen(true)}>
-            <Settings2 size={14} /> 编辑服务配置
-          </button>
+          <div className="card-actions">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={openServiceModal}>
+              <Settings2 size={14} /> 编辑服务配置
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-ghost btn-sm"
+              disabled={busy !== null}
+              onClick={() => setConfirmRestart(true)}
+            >
+              {busy === 'restart' ? <Spinner size={14} /> : <Power size={14} />} 重启内核
+            </button>
+          </div>
         }
       >
         <div className="service-summary-grid">
@@ -273,8 +355,27 @@ export function SourcesPage() {
             <strong className="mono">{service?.['external-controller'] || '未启用'}</strong>
           </div>
           <div className="info-cell">
+            <span>控制面 TLS / Unix / Pipe</span>
+            <strong className="mono ellipsis">
+              {[
+                service?.['external-controller-tls'],
+                service?.['external-controller-unix'],
+                service?.['external-controller-pipe'],
+              ]
+                .filter(Boolean)
+                .join(' · ') || '未启用'}
+            </strong>
+          </div>
+          <div className="info-cell">
             <span>API 密钥 (secret)</span>
             <strong>{service?.secret ? '已设置' : '未设置'}</strong>
+          </div>
+          <div className="info-cell">
+            <span>路由标记 / CORS</span>
+            <strong className="mono">
+              {service?.['external-controller-routing-mark'] ?? 0} ·{' '}
+              {(service?.['external-controller-cors']?.['allow-origins'] ?? []).join(', ') || '未限制'}
+            </strong>
           </div>
           <div className="info-cell">
             <span>前端页面地址</span>
@@ -589,10 +690,28 @@ export function SourcesPage() {
       </Modal>
 
       <Modal
+        open={confirmRestart}
+        title="重启内核"
+        onClose={() => setConfirmRestart(false)}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmRestart(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-danger" onClick={() => void restartCore()}>
+              确认重启
+            </button>
+          </>
+        }
+      >
+        <p className="modal-text">服务配置中的控制面监听、TLS、Unix/Pipe、CORS、密钥或前端地址变更需要重启内核后生效。重启会短暂断开所有连接，是否继续？</p>
+      </Modal>
+
+      <Modal
         open={serviceModalOpen}
         title="编辑服务配置（本地 service.yaml）"
         onClose={() => setServiceModalOpen(false)}
-        width={600}
+        width={760}
         footer={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => setServiceModalOpen(false)}>
@@ -614,6 +733,111 @@ export function SourcesPage() {
               placeholder="127.0.0.1:9090"
             />
           </Field>
+          <div className="form-grid">
+            <Field label="TLS 控制面地址 (external-controller-tls)" hint="例如 127.0.0.1:9443，需配置下方 TLS 证书">
+              <input
+                className="input mono"
+                value={serviceForm.externalControllerTLS}
+                onChange={(event) => setServiceForm({ ...serviceForm, externalControllerTLS: event.target.value })}
+                placeholder="127.0.0.1:9443"
+              />
+            </Field>
+            <Field label="Unix Socket (external-controller-unix)" hint="macOS/Linux 本地 socket 路径">
+              <input
+                className="input mono"
+                value={serviceForm.externalControllerUnix}
+                onChange={(event) => setServiceForm({ ...serviceForm, externalControllerUnix: event.target.value })}
+                placeholder="/tmp/mihomo.sock"
+              />
+            </Field>
+            <Field label="命名管道 (external-controller-pipe)" hint="Windows 命名管道，例如 \\\\.\\pipe\\mihomo">
+              <input
+                className="input mono"
+                value={serviceForm.externalControllerPipe}
+                onChange={(event) => setServiceForm({ ...serviceForm, externalControllerPipe: event.target.value })}
+                placeholder="\\\\.\\pipe\\mihomo"
+              />
+            </Field>
+            <Field label="控制面路由标记 (routing-mark)" hint="0 表示不设置，Linux 下用于策略路由">
+              <input
+                className="input"
+                inputMode="numeric"
+                value={serviceForm.externalControllerRoutingMark}
+                onChange={(event) => setServiceForm({ ...serviceForm, externalControllerRoutingMark: event.target.value })}
+                placeholder="0"
+              />
+            </Field>
+          </div>
+          <div className="form-grid">
+            <Field label="CORS 允许来源 (allow-origins)" hint="每行一个来源，* 表示允许任意来源">
+              <textarea
+                className="textarea textarea-sm"
+                rows={2}
+                value={serviceForm.corsAllowOrigins}
+                onChange={(event) => setServiceForm({ ...serviceForm, corsAllowOrigins: event.target.value })}
+                placeholder="*"
+              />
+            </Field>
+            <label className="check-row check-row-top">
+              <input
+                type="checkbox"
+                checked={serviceForm.corsAllowPrivateNetwork}
+                onChange={(event) => setServiceForm({ ...serviceForm, corsAllowPrivateNetwork: event.target.checked })}
+              />
+              <span>允许私有网络跨域访问 (allow-private-network)</span>
+            </label>
+          </div>
+          <div className="form-section">
+            <h4>TLS 证书配置</h4>
+            <div className="form-grid">
+              <Field label="证书 (tls.certificate)" hint="PEM 内容或证书文件路径">
+                <textarea
+                  className="textarea textarea-sm"
+                  rows={3}
+                  value={serviceForm.tlsCertificate}
+                  onChange={(event) => setServiceForm({ ...serviceForm, tlsCertificate: event.target.value })}
+                />
+              </Field>
+              <Field label="私钥 (tls.private-key)" hint="PEM 内容或私钥文件路径">
+                <textarea
+                  className="textarea textarea-sm"
+                  rows={3}
+                  value={serviceForm.tlsPrivateKey}
+                  onChange={(event) => setServiceForm({ ...serviceForm, tlsPrivateKey: event.target.value })}
+                />
+              </Field>
+              <Field label="客户端认证类型 (client-auth-type)" hint="例如 none / request / require / verify-if-given">
+                <input
+                  className="input"
+                  value={serviceForm.tlsClientAuthType}
+                  onChange={(event) => setServiceForm({ ...serviceForm, tlsClientAuthType: event.target.value })}
+                  placeholder="none"
+                />
+              </Field>
+              <Field label="客户端 CA 证书 (client-auth-cert)" hint="启用客户端证书校验时使用的 CA PEM/路径">
+                <input
+                  className="input mono"
+                  value={serviceForm.tlsClientAuthCert}
+                  onChange={(event) => setServiceForm({ ...serviceForm, tlsClientAuthCert: event.target.value })}
+                />
+              </Field>
+              <Field label="ECH 密钥 (ech-key)" hint="可选；PEM 或路径">
+                <input
+                  className="input mono"
+                  value={serviceForm.tlsEchKey}
+                  onChange={(event) => setServiceForm({ ...serviceForm, tlsEchKey: event.target.value })}
+                />
+              </Field>
+              <Field label="自定义信任证书 (custom-certifactes)" hint="每行一个证书 PEM 或路径，用于出站连接校验">
+                <textarea
+                  className="textarea textarea-sm"
+                  rows={2}
+                  value={serviceForm.tlsCustomTrust}
+                  onChange={(event) => setServiceForm({ ...serviceForm, tlsCustomTrust: event.target.value })}
+                />
+              </Field>
+            </div>
+          </div>
           <Field label="API 密钥 (secret)" hint="修改后需重启内核生效，重启后需使用新密钥登录">
             <input
               className="input"

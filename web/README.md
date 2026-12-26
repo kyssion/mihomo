@@ -10,9 +10,10 @@
 - **连接**：WebSocket 实时连接列表、按主机/IP/规则/进程/代理链搜索、TCP/UDP 过滤、排序、连接详情（完整 metadata）、单条连接关闭与全部关闭
 - **规则**：规则列表、命中/未命中统计、按类型/状态筛选、动态启用/禁用、重置命中统计
 - **订阅**：代理 Provider 与规则 Provider 管理、单个/全部更新、健康检查、节点展开与测速、订阅流量进度
-- **配置源**：管理本地/远程整份 Clash YAML 配置源（订阅 URL、刷新间隔、缓存快照、切换、刷新、删除），并查看/编辑本地服务配置（控制面地址、secret、前端地址等，远程 YAML 无法覆盖）
+- **配置源**：管理本地/远程整份 Clash YAML 配置源（订阅 URL、刷新间隔、缓存快照、切换、刷新、删除），并查看/编辑本地服务配置（控制面地址/TLS/Unix/Pipe、路由标记、CORS、secret、前端地址与 TLS 证书等，远程 YAML 无法覆盖；提供服务配置重启入口）
 - **日志**：服务端级别过滤实时日志流、结构化字段展示、关键词/字段搜索、暂停/清空、导出日志与自动滚动
-- **DNS**：通过内核 DNS 解析器查询 A/AAAA/CNAME/MX/TXT 等记录，清空 DNS 与 Fake-IP 缓存
+- **DNS**：DNS 配置覆盖面板（启用/增强模式、Fake-IP 过滤与 TTL、nameserver/fallback/default-nameserver/nameserver-policy、proxy/direct nameserver、监听与缓存设置，可保存并重载或恢复跟随配置源），以及通过内核 DNS 解析器查询 A/AAAA/CNAME/MX/TXT 等记录、清空 DNS 与 Fake-IP 缓存
+- **高级配置**：高级运行设置（unified-delay、routing-mark、入站 TFO/MPTCP、认证、全局 UA、ETag、Keep-Alive、Geo 自动更新与加载器）、完整 Sniffer 协议/端口/跳过规则、Hosts 增删改与批量导入、自定义 listeners、tunnels、NTP、IPTables、Profile、GeoX URL 与 Experimental 选项；均写入本地覆盖并支持恢复跟随配置源
 - **配置**：基本运行参数、内嵌 SS/VMess、局域网访问控制、TUN 模式完整配置（协议栈、路由、DNS、过滤等）、TUIC 服务端、持久化 Storage 浏览器（列出/读取/格式化/校验/编辑/删除 `cache.db` 自定义 JSON 键值）、保存设置到 `<home>/service.yaml` 并优先覆盖远程配置同名字段、一键还原（重新加载当前生效配置源并保留本地设置）、配置位置展示、重新加载当前配置源、指定路径高级加载、粘贴 YAML 校验与临时应用、更新 Geo、重启内核与调试接口（pprof / GC）
 
 > 配置分为两层：`<home>/service.yaml` 保存核心/服务配置和本地客户端能力（控制面、secret、前端地址、模式、日志级别、IPv6、嗅探开关、端口、TUN、TUIC、局域网/认证设置、代理开关状态、配置源等，本地拥有且持久化优先），Clash YAML 可由本地文件或远程订阅 URL 加载；远程 YAML 中的服务级字段和本地客户端能力同名字段始终以本地配置为准。默认 `<home>` 为可执行文件同目录下的 `mihomo_config`，首次启动会自动创建该目录并生成默认配置文件。详见项目根目录 `README.md`。

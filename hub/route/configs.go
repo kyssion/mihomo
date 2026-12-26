@@ -439,6 +439,9 @@ func persistLocalOverrides(svc *config.ServiceConfig, patch *configSchema, effec
 	}
 	if patch.Sniffing != nil {
 		svc.SnifferEnabled = ptr(*patch.Sniffing)
+		if svc.Sniffer != nil {
+			svc.Sniffer.Enable = *patch.Sniffing
+		}
 	}
 	if patch.TcpConcurrent != nil {
 		svc.TCPConcurrent = ptr(*patch.TcpConcurrent)

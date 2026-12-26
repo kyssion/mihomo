@@ -2,6 +2,9 @@ package route
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/hub/configmanager"
+	LC "github.com/metacubex/mihomo/listener/config"
 )
 
 type serviceConfigUpdate struct {
@@ -25,12 +29,44 @@ type serviceConfigUpdate struct {
 	ExternalUIName                *string         `json:"external-ui-name"`
 	ExternalDohServer             *string         `json:"external-doh-server"`
 	Secret                        *string         `json:"secret"`
+	TLS                           *config.RawTLS  `json:"tls"`
+}
+
+type serviceOverridesUpdate struct {
+	DNS               *config.RawDNS          `json:"dns"`
+	Sniffer           *config.RawSniffer      `json:"sniffer"`
+	UnifiedDelay      *bool                   `json:"unified-delay"`
+	RoutingMark       *int                    `json:"routing-mark"`
+	InboundTfo        *bool                   `json:"inbound-tfo"`
+	InboundMPTCP      *bool                   `json:"inbound-mptcp"`
+	Authentication    *[]string               `json:"authentication"`
+	GlobalUA          *string                 `json:"global-ua"`
+	ETagSupport       *bool                   `json:"etag-support"`
+	KeepAliveIdle     *int                    `json:"keep-alive-idle"`
+	KeepAliveInterval *int                    `json:"keep-alive-interval"`
+	DisableKeepAlive  *bool                   `json:"disable-keep-alive"`
+	GeoAutoUpdate     *bool                   `json:"geo-auto-update"`
+	GeoUpdateInterval *int                    `json:"geo-update-interval"`
+	GeodataMode       *bool                   `json:"geodata-mode"`
+	GeodataLoader     *string                 `json:"geodata-loader"`
+	GeositeMatcher    *string                 `json:"geosite-matcher"`
+	Profile           *config.RawProfile      `json:"profile"`
+	GeoXUrl           *config.RawGeoXUrl      `json:"geox-url"`
+	Experimental      *config.RawExperimental `json:"experimental"`
+	NTP               *config.RawNTP          `json:"ntp"`
+	IPTables          *config.RawIPTables     `json:"iptables"`
+	Hosts             *map[string]any         `json:"hosts"`
+	Listeners         *[]map[string]any       `json:"listeners"`
+	Tunnels           *[]LC.Tunnel            `json:"tunnels"`
+	Reset             []string                `json:"reset"`
+	Apply             *bool                   `json:"apply"`
 }
 
 func serviceRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getServiceConfig)
 	r.Put("/", updateServiceConfig)
+	r.Patch("/", patchServiceConfigOverrides)
 	return r
 }
 
@@ -61,6 +97,7 @@ func getServiceConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	render.JSON(w, r, render.M{
 		"service":          svc,
+		"effective":        effectiveServiceSections(m.EffectiveRaw()),
 		"active":           svc.ActiveConfigSource,
 		"current":          m.CurrentSource(),
 		"explicit":         m.IsExplicit(),
@@ -69,6 +106,240 @@ func getServiceConfig(w http.ResponseWriter, r *http.Request) {
 		"default-local":    m.DefaultLocalPath(),
 		"sources":          m.SourcesStatus(),
 		"restart-required": true,
+	})
+}
+
+func effectiveServiceSections(raw *config.RawConfig) render.M {
+	if raw == nil {
+		return render.M{}
+	}
+	return render.M{
+		"dns":                 raw.DNS,
+		"sniffer":             raw.Sniffer,
+		"hosts":               raw.Hosts,
+		"listeners":           raw.Listeners,
+		"tunnels":             raw.Tunnels,
+		"iptables":            raw.IPTables,
+		"ntp":                 raw.NTP,
+		"geox-url":            raw.GeoXUrl,
+		"experimental":        raw.Experimental,
+		"profile":             raw.Profile,
+		"unified-delay":       raw.UnifiedDelay,
+		"routing-mark":        raw.RoutingMark,
+		"inbound-tfo":         raw.InboundTfo,
+		"inbound-mptcp":       raw.InboundMPTCP,
+		"authentication":      raw.Authentication,
+		"global-ua":           raw.GlobalUA,
+		"etag-support":        raw.ETagSupport,
+		"keep-alive-idle":     raw.KeepAliveIdle,
+		"keep-alive-interval": raw.KeepAliveInterval,
+		"disable-keep-alive":  raw.DisableKeepAlive,
+		"geo-auto-update":     raw.GeoAutoUpdate,
+		"geo-update-interval": raw.GeoUpdateInterval,
+		"geodata-mode":        raw.GeodataMode,
+		"geodata-loader":      raw.GeodataLoader,
+		"geosite-matcher":     raw.GeositeMatcher,
+		"mode":                raw.Mode,
+		"log-level":           raw.LogLevel,
+		"ipv6":                raw.IPv6,
+		"tcp-concurrent":      raw.TCPConcurrent,
+		"find-process-mode":   raw.FindProcessMode,
+		"interface-name":      raw.Interface,
+		"sniffer-enabled":     raw.Sniffer.Enable,
+	}
+}
+
+// normalizeJSONNumbers converts whole JSON float64 values into ints so generic
+// listener maps can be decoded by the kernel's inbound option decoder, which
+// expects integer ports.
+func normalizeJSONNumbers(value any) any {
+	switch typed := value.(type) {
+	case float64:
+		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && math.Trunc(typed) == typed {
+			return int(typed)
+		}
+		return typed
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = normalizeJSONNumbers(item)
+		}
+		return typed
+	case []any:
+		for index, item := range typed {
+			typed[index] = normalizeJSONNumbers(item)
+		}
+		return typed
+	default:
+		return value
+	}
+}
+
+func updateServiceOverrides(svc *config.ServiceConfig, update *serviceOverridesUpdate) error {
+	if svc == nil || update == nil {
+		return errors.New("nil service override request")
+	}
+	setPtr := func(key string, dst **bool, src *bool) {
+		if src == nil {
+			return
+		}
+		v := *src
+		*dst = &v
+		svc.MarkOverride(key)
+	}
+	setInt := func(key string, dst **int, src *int) {
+		if src == nil {
+			return
+		}
+		v := *src
+		*dst = &v
+		svc.MarkOverride(key)
+	}
+	setStr := func(key string, dst **string, src *string) {
+		if src == nil {
+			return
+		}
+		v := *src
+		*dst = &v
+		svc.MarkOverride(key)
+	}
+	if update.DNS != nil {
+		v := *update.DNS
+		svc.DNS = &v
+		svc.MarkOverride("dns")
+	}
+	if update.Sniffer != nil {
+		v := *update.Sniffer
+		svc.Sniffer = &v
+		enabled := v.Enable
+		svc.SnifferEnabled = &enabled
+		svc.MarkOverride("sniffer")
+		svc.MarkOverride("sniffer-enabled")
+	}
+	setPtr("unified-delay", &svc.UnifiedDelay, update.UnifiedDelay)
+	setInt("routing-mark", &svc.RoutingMark, update.RoutingMark)
+	setPtr("inbound-tfo", &svc.InboundTfo, update.InboundTfo)
+	setPtr("inbound-mptcp", &svc.InboundMPTCP, update.InboundMPTCP)
+	if update.Authentication != nil {
+		v := append([]string(nil), (*update.Authentication)...)
+		svc.Authentication = &v
+		svc.MarkOverride("authentication")
+	}
+	setStr("global-ua", &svc.GlobalUA, update.GlobalUA)
+	setPtr("etag-support", &svc.ETagSupport, update.ETagSupport)
+	setInt("keep-alive-idle", &svc.KeepAliveIdle, update.KeepAliveIdle)
+	setInt("keep-alive-interval", &svc.KeepAliveInterval, update.KeepAliveInterval)
+	setPtr("disable-keep-alive", &svc.DisableKeepAlive, update.DisableKeepAlive)
+	setPtr("geo-auto-update", &svc.GeoAutoUpdate, update.GeoAutoUpdate)
+	setInt("geo-update-interval", &svc.GeoUpdateInterval, update.GeoUpdateInterval)
+	setPtr("geodata-mode", &svc.GeodataMode, update.GeodataMode)
+	setStr("geodata-loader", &svc.GeodataLoader, update.GeodataLoader)
+	setStr("geosite-matcher", &svc.GeositeMatcher, update.GeositeMatcher)
+	if update.Profile != nil {
+		v := *update.Profile
+		svc.Profile = &v
+		svc.MarkOverride("profile")
+	}
+	if update.GeoXUrl != nil {
+		v := *update.GeoXUrl
+		svc.GeoXUrl = &v
+		svc.MarkOverride("geox-url")
+	}
+	if update.Experimental != nil {
+		v := *update.Experimental
+		svc.Experimental = &v
+		svc.MarkOverride("experimental")
+	}
+	if update.NTP != nil {
+		v := *update.NTP
+		svc.NTP = &v
+		svc.MarkOverride("ntp")
+	}
+	if update.IPTables != nil {
+		v := *update.IPTables
+		svc.IPTables = &v
+		svc.MarkOverride("iptables")
+	}
+	if update.Hosts != nil {
+		v := make(map[string]any, len(*update.Hosts))
+		for k, val := range *update.Hosts {
+			v[k] = val
+		}
+		svc.Hosts = &v
+		svc.MarkOverride("hosts")
+	}
+	if update.Listeners != nil {
+		v := make([]map[string]any, len(*update.Listeners))
+		for index, item := range *update.Listeners {
+			normalized, ok := normalizeJSONNumbers(item).(map[string]any)
+			if !ok {
+				return fmt.Errorf("listeners[%d] must be an object", index)
+			}
+			v[index] = normalized
+		}
+		svc.Listeners = &v
+		svc.MarkOverride("listeners")
+	}
+	if update.Tunnels != nil {
+		v := make([]LC.Tunnel, len(*update.Tunnels))
+		copy(v, *update.Tunnels)
+		svc.Tunnels = &v
+		svc.MarkOverride("tunnels")
+	}
+	for _, key := range update.Reset {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if !svc.ResetOverride(key) {
+			return fmt.Errorf("unknown override key %q", key)
+		}
+	}
+	return nil
+}
+
+func patchServiceConfigOverrides(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	var update serviceOverridesUpdate
+	if err := render.DecodeJSON(r.Body, &update); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	apply := true
+	if update.Apply != nil {
+		apply = *update.Apply
+	}
+	if query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("apply"))); query != "" {
+		apply = query != "false" && query != "0"
+	}
+	svc, err := m.CloneService()
+	if err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	if err := updateServiceOverrides(svc, &update); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	if err := m.UpdateServiceConfigAndApply(r.Context(), svc, apply); err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "apply failed") {
+			status = http.StatusBadGateway
+		}
+		render.Status(r, status)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{
+		"status":  "ok",
+		"applied": apply,
 	})
 }
 
@@ -123,6 +394,9 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if update.Secret != nil {
 		svc.Secret = *update.Secret
+	}
+	if update.TLS != nil {
+		svc.TLS = *update.TLS
 	}
 	if err := m.UpdateServiceConfig(r.Context(), svc); err != nil {
 		render.Status(r, http.StatusBadRequest)

@@ -37,7 +37,7 @@
 
 ---
 
-## 阶段 1：可观测性与代理操作增强（当前迭代）
+## 阶段 1：可观测性与代理操作增强
 
 目标：在不引入大量新后端配置界面的前提下，把现有数据用得更充分，解决“看不到细节、操作低效”的问题。
 
@@ -70,50 +70,50 @@
 
 ---
 
-## 阶段 2：高级配置可视化（配置项补全）
+## 阶段 2：高级配置可视化（配置项补全，当前迭代）
 
 目标：把目前只能通过 YAML 修改的高频配置做成可视化表单，统一写入本地 `service.yaml` 并覆盖远程同名字段。
 
 ### 2.1 DNS 配置面板
-- [ ] 新增配置 API：读取/更新本地 DNS 配置覆盖（`GET/PUT /service` 扩展或独立 `/dns/config`）
-- [ ] UI 表单：
+- [x] 新增配置 API：`GET /service` 返回本地覆盖与当前生效值（`effective`），`PATCH /service` 更新 DNS/Sniffer/高级配置覆盖，支持 `apply` 立即重载
+- [x] UI 表单：
   - `enable`、`enhanced-mode`、`fake-ip-range`、`fake-ip-filter`、`fake-ip-ttl`
   - `nameserver`、`fallback`、`default-nameserver`、`nameserver-policy`
   - `proxy-server-nameserver`、`direct-nameserver`
   - `listen`、`cache-algorithm`、`cache-max-size`、`prefer-h3`
-- [ ] 修改后支持即时校验，应用时可选择重载内核配置
-- [ ] 与 DNS 查询/缓存清理页面联动
+- [x] 修改后支持即时校验（写入前按当前配置源解析验证），应用时可选择立即重载当前配置源
+- [x] 与 DNS 查询/缓存清理页面联动
 
 ### 2.2 Sniffer 完整配置面板
-- [ ] ServiceConfig 增加完整 sniffer 覆盖（协议端口、`override-destination`、`force-domain`、`skip-domain`、`skip-src-address`、`skip-dst-address`、`force-dns-mapping`、`parse-pure-ip`）
-- [ ] UI：协议开关、端口列表、跳过/强制域名、CIDR 列表
-- [ ] 保留总开关快速切换，并显示契约校验结果
+- [x] ServiceConfig 增加完整 sniffer 覆盖（协议端口、`override-destination`、`force-domain`、`skip-domain`、`skip-src-address`、`skip-dst-address`、`force-dns-mapping`、`parse-pure-ip`）
+- [x] UI：协议开关、端口列表、跳过/强制域名、CIDR 列表
+- [x] 保留「配置」页总开关快速切换；保存前由当前配置源解析校验，错误直接返回且不写入
 
 ### 2.3 其他高级 General / 主机配置
-- [ ] `unified-delay`、`routing-mark`
-- [ ] `inbound-tfo`、`inbound-mptcp`、`authentication`
-- [ ] `global-ua`、`etag-support`
-- [ ] `keep-alive-idle`、`keep-alive-interval`、`disable-keep-alive`
-- [ ] `geo-auto-update`、`geo-update-interval`
-- [ ] `geodata-mode`、`geodata-loader`、`geosite-matcher`
-- [ ] `profile.store-selected`、`profile.store-fake-ip`
-- [ ] `experimental`、`ntp`、`geox-url`
-- [ ] `iptables` 配置
-- [ ] `listeners` 自定义入站监听管理（新增/编辑/删除）
-- [ ] `tunnels` 端口转发管理
-- [ ] Hosts 列表管理（新增/编辑/删除、导入）
-- [ ] 所有字段修改写入 `service.yaml` 覆盖层，并支持单项恢复为“跟随配置源”
+- [x] `unified-delay`、`routing-mark`
+- [x] `inbound-tfo`、`inbound-mptcp`、`authentication`
+- [x] `global-ua`、`etag-support`
+- [x] `keep-alive-idle`、`keep-alive-interval`、`disable-keep-alive`
+- [x] `geo-auto-update`、`geo-update-interval`
+- [x] `geodata-mode`、`geodata-loader`、`geosite-matcher`
+- [x] `profile.store-selected`、`profile.store-fake-ip`
+- [x] `experimental`、`ntp`、`geox-url`
+- [x] `iptables` 配置
+- [x] `listeners` 自定义入站监听管理（新增/编辑/删除，JSON 对象编辑并校验类型）
+- [x] `tunnels` 端口转发管理
+- [x] Hosts 列表管理（新增/编辑/删除、批量文本导入）
+- [x] 所有字段修改写入 `service.yaml` 覆盖层；每张配置卡片/字段可通过 `reset` 关键字恢复为“跟随配置源”，并写入 `follow-source` 防止启动迁移重新固化
 
 ### 2.4 控制面服务配置完整化
-- [ ] 后端 `/service` 更新接口支持 TLS 配置（证书、私钥、client-auth、ECH、自定义信任证书）
-- [ ] Sources 页面补齐：
+- [x] 后端 `/service` 更新接口支持 TLS 配置（证书、私钥、client-auth、ECH、自定义信任证书）
+- [x] Sources 页面补齐：
   - `external-controller-tls`
   - `external-controller-unix`
   - `external-controller-pipe`
   - `external-controller-routing-mark`
   - `external-controller-cors`
   - `tls` 配置
-- [ ] 修改后标注“需重启生效”，提供重启入口
+- [x] 修改后标注“需重启生效”，配置源页提供服务配置重启入口
 
 ---
 
@@ -231,7 +231,7 @@
 |---|---|---|---|
 | 基线 | 本地 service 配置、代理总开关持久化、当前配置源/线路展示、Storage/维护交互优化 | 已完成 | 截至 `3fb8a339` |
 | 阶段 1 | 日志增强、节点详情与测速设置、规则统计重置、Provider 批量更新 | 已完成（除标注未完成项） | 当前迭代 |
-| 阶段 2 | DNS / Sniffer / 高级配置 / 控制面完整配置 | 待开始 | — |
+| 阶段 2 | DNS / Sniffer / 高级配置 / Hosts / Listeners / Tunnels / 控制面完整配置 | 已完成 | 当前迭代 |
 | 阶段 3 | 配置源内容管理、差异确认、备份回滚 | 待开始 | — |
 | 阶段 4 | 可观测性、诊断、规则持久化增强 | 待开始 | — |
 | 阶段 5 | 运维、安全、OS 集成 | 待开始 | — |
