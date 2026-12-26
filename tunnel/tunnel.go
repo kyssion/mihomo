@@ -149,14 +149,14 @@ func Status() TunnelStatus {
 }
 
 func SetSniffing(b bool) {
-	if snifferDispatcher.Enable() {
-		configMux.Lock()
-		sniffingEnable = b
-		configMux.Unlock()
-	}
+	configMux.Lock()
+	sniffingEnable = b
+	configMux.Unlock()
 }
 
 func IsSniffing() bool {
+	configMux.RLock()
+	defer configMux.RUnlock()
 	return sniffingEnable
 }
 
@@ -250,7 +250,6 @@ func UpdateListeners(newListeners map[string]C.InboundListener) {
 func UpdateSniffer(dispatcher *sniffer.Dispatcher) {
 	configMux.Lock()
 	snifferDispatcher = dispatcher
-	sniffingEnable = dispatcher.Enable()
 	configMux.Unlock()
 }
 

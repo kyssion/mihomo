@@ -651,7 +651,7 @@ export function SettingsPage() {
               />
               <SwitchRow
                 title="域名嗅探"
-                description="从 TLS/HTTP/QUIC 数据中嗅探目标域名（需配置中启用 sniffer 才会生效）"
+                description="从 TLS/HTTP/QUIC 数据中嗅探目标域名（默认 HTTP 80、TLS/QUIC 443，可在 sniffer 配置中自定义端口和跳过规则）"
                 checked={general.sniffing}
                 onChange={(value) => updateGeneral('sniffing', value)}
               />

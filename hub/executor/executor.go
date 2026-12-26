@@ -31,6 +31,7 @@ import (
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
+	snifferTypes "github.com/metacubex/mihomo/constant/sniffer"
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/listener"
 	authStore "github.com/metacubex/mihomo/listener/auth"
@@ -403,15 +404,45 @@ func loadProvider[T P.Provider](providers map[string]T) {
 	wg.Wait()
 }
 
+func buildRuntimeSnifferConfig(snifferConfig *sniffer.Config) *sniffer.Config {
+	effective := &sniffer.Config{}
+	if snifferConfig != nil {
+		*effective = *snifferConfig
+	}
+	// Keep the dispatcher ready to sniff so the runtime API switch can enable
+	// it even when the YAML has no sniffer section or enable: false.
+	effective.Enable = true
+	if len(effective.Sniffers) == 0 {
+		effective.Sniffers = map[snifferTypes.Type]sniffer.SnifferConfig{
+			snifferTypes.TLS:  {OverrideDest: true},
+			snifferTypes.HTTP: {OverrideDest: true},
+			snifferTypes.QUIC: {OverrideDest: true},
+		}
+		hasPolicy := effective.ForceDnsMapping || effective.ParsePureIp ||
+			len(effective.ForceDomain) > 0 || len(effective.SkipSrcAddress) > 0 ||
+			len(effective.SkipDstAddress) > 0 || len(effective.SkipDomain) > 0
+		if !hasPolicy {
+			effective.ForceDnsMapping = true
+			effective.ParsePureIp = true
+		}
+	}
+	return effective
+}
+
 func updateSniffer(snifferConfig *sniffer.Config) {
-	dispatcher, err := sniffer.NewDispatcher(snifferConfig)
+	enabled := snifferConfig != nil && snifferConfig.Enable
+	dispatcher, err := sniffer.NewDispatcher(buildRuntimeSnifferConfig(snifferConfig))
 	if err != nil {
 		log.Warnln("initial sniffer failed, err:%v", err)
+		tunnel.UpdateSniffer(dispatcher)
+		tunnel.SetSniffing(false)
+		return
 	}
 
 	tunnel.UpdateSniffer(dispatcher)
+	tunnel.SetSniffing(enabled)
 
-	if snifferConfig.Enable {
+	if enabled {
 		log.Infoln("Sniffer is loaded and working")
 	} else {
 		log.Infoln("Sniffer is closed")

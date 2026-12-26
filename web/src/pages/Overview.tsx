@@ -240,7 +240,7 @@ export function OverviewPage() {
             />
             <SwitchRow
               title="域名嗅探"
-              description="通过 TLS/HTTP/QUIC 嗅探补全目标域名（需启用 sniffer 配置）"
+              description="通过 TLS/HTTP/QUIC 嗅探补全目标域名（默认 HTTP 80、TLS/QUIC 443，可在 sniffer 配置中自定义）"
               checked={!!config?.sniffing}
               disabled={busy !== null}
               onChange={(next) => void applyPatch({ sniffing: next }, next ? '已开启嗅探' : '已关闭嗅探')}
