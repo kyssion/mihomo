@@ -64,8 +64,31 @@ func SafeName(name string) string {
 	if b.Len() == 0 {
 		b.WriteString("source")
 	}
+	base := b.String()
+	// Avoid Windows reserved device names (CON, NUL, COM1, ...), including
+	// names like "NUL." that become reserved once the suffix is appended.
+	if isWindowsReservedName(base) {
+		base = "_" + base
+	}
 	sum := sha256.Sum256([]byte(name))
-	return b.String() + "-" + hex.EncodeToString(sum[:4])
+	return base + "-" + hex.EncodeToString(sum[:4])
+}
+
+func isWindowsReservedName(name string) bool {
+	stem := name
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	stem = strings.TrimRight(stem, " ")
+	upper := strings.ToUpper(stem)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) && upper[3] >= '1' && upper[3] <= '9' {
+		return true
+	}
+	return false
 }
 
 func cacheBase(homeDir, name string) string {

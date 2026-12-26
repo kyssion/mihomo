@@ -46,7 +46,7 @@ Setting `external-ui` still overrides the embedded console with your own static 
 
 By default, mihomo stores configuration and runtime data in a `mihomo_config` folder next to the executable (`<executable directory>/mihomo_config`), instead of the user's home directory. On first start, if the folder or configuration files are missing, mihomo creates them automatically, generates a default `clash-config.yaml` and `service.yaml`, and uses them right away. Caches, Geo data, providers, `service.yaml`, and config-source snapshots all live in this folder.
 
-You can still override the directory with `-d <dir>` or `CLASH_HOME_DIR=<dir>`.
+You can still override the directory with `-d <dir>` or `CLASH_HOME_DIR=<dir>`. On Windows, make sure the executable is in a writable folder (for example not `C:\Program Files`), or pass a writable directory such as `-d C:\mihomo_config`, since the kernel creates and writes files inside `mihomo_config` next to the executable.
 
 ## Configuration sources and local service config
 

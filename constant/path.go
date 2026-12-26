@@ -25,6 +25,9 @@ var (
 // the executable for configuration and runtime data.
 const DefaultConfigDirName = "mihomo_config"
 
+// DefaultConfigFileName is the default Clash configuration file name.
+const DefaultConfigFileName = "clash-config.yaml"
+
 // Path is used to get the configuration path.
 //
 // By default configuration and runtime files are stored in
@@ -43,7 +46,7 @@ var Path = func() *path {
 		safePaths = append(safePaths, safePath)
 	}
 
-	return &path{homeDir: homeDir, configFile: "clash-config.yaml", allowUnsafePath: allowUnsafePath, safePaths: safePaths}
+	return &path{homeDir: homeDir, configFile: DefaultConfigFileName, allowUnsafePath: allowUnsafePath, safePaths: safePaths}
 }()
 
 // DefaultHomeDir returns `<executable directory>/mihomo_config`.

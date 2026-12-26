@@ -190,10 +190,7 @@ func main() {
 		}
 	}
 
-	defaultLocalPath := C.Path.Config()
-	if !filepath.IsAbs(defaultLocalPath) {
-		defaultLocalPath = filepath.Join(C.Path.HomeDir(), defaultLocalPath)
-	}
+	defaultLocalPath := filepath.Join(C.Path.HomeDir(), C.DefaultConfigFileName)
 	manager, err := configmanager.New(configmanager.Options{
 		HomeDir:          C.Path.HomeDir(),
 		ServicePath:      filepath.Join(C.Path.HomeDir(), configmanager.ServiceFileName),

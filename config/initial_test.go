@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -26,19 +27,24 @@ func TestInitCreatesDefaultConfigInNewDirectory(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	dirInfo, err := os.Stat(home)
-	if err != nil {
+	if _, err := os.Stat(home); err != nil {
 		t.Fatalf("stat home: %v", err)
 	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("expected home dir permission 0700, got %o", dirInfo.Mode().Perm())
-	}
-	info, err := os.Stat(configPath)
-	if err != nil {
-		t.Fatalf("stat default config: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected config permission 0600, got %o", info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(home)
+		if err != nil {
+			t.Fatalf("stat home: %v", err)
+		}
+		if dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("expected home dir permission 0700, got %o", dirInfo.Mode().Perm())
+		}
+		info, err := os.Stat(configPath)
+		if err != nil {
+			t.Fatalf("stat default config: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("expected config permission 0600, got %o", info.Mode().Perm())
+		}
 	}
 	data, err := os.ReadFile(configPath)
 	if err != nil {

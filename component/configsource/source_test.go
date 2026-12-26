@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestFetchRemoteAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 snapshot permission, got %o", info.Mode().Perm())
 	}
 	if err := DeleteRemoteCache(home, src.Name); err != nil {
@@ -87,6 +88,22 @@ func TestFetchRemoteErrorsAreSanitizedAndLimited(t *testing.T) {
 	src2 := config.ConfigSource{Name: "big", Type: config.ConfigSourceRemote, URL: server.URL, SizeLimit: 100, Timeout: 2}
 	if _, err := FetchRemote(context.Background(), home, src2); err == nil || !strings.Contains(err.Error(), "exceeds size limit") {
 		t.Fatalf("expected size limit error, got %v", err)
+	}
+}
+
+func TestSafeNameWindowsReservedNames(t *testing.T) {
+	for _, name := range []string{"CON", "con", "NUL", "NUL.", "COM1", "lpt9", "PRN", "AUX"} {
+		got := SafeName(name)
+		if isWindowsReservedName(got) {
+			t.Fatalf("SafeName(%q) = %q is still a Windows reserved name", name, got)
+		}
+		if strings.ContainsAny(got, `/\\:*?"<>|`) {
+			t.Fatalf("SafeName(%q) = %q contains invalid Windows path characters", name, got)
+		}
+	}
+	safe := SafeName("normal-name_1")
+	if isWindowsReservedName(safe) || !strings.HasPrefix(safe, "normal-name_1-") {
+		t.Fatalf("unexpected SafeName result: %q", safe)
 	}
 }
 

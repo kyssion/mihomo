@@ -193,3 +193,44 @@ func TestManagerExplicitModeAndError(t *testing.T) {
 		t.Fatalf("explicit mode should not create service.yaml, got %v", err)
 	}
 }
+
+func TestManagerExplicitPathOutsideHome(t *testing.T) {
+	oldHome := C.Path.HomeDir()
+	base := t.TempDir()
+	home := filepath.Join(base, "mihomo_config")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(oldHome)
+
+	explicitPath := filepath.Join(outside, "custom.yaml")
+	explicitContent := []byte("mixed-port: 0\nmode: direct\nexternal-controller: 127.0.0.1:19091\n")
+	if err := os.WriteFile(explicitPath, explicitContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		HomeDir:          home,
+		DefaultLocalPath: filepath.Join(home, C.DefaultConfigFileName),
+		Explicit:         true,
+		ExplicitPath:     explicitPath,
+	})
+	if err != nil {
+		t.Fatalf("New explicit path outside home: %v", err)
+	}
+	defer m.Stop()
+	data, err := m.ResolveActive()
+	if err != nil || string(data) != string(explicitContent) {
+		t.Fatalf("expected explicit file content, got %q err=%v", data, err)
+	}
+	if m.Service().ExternalController != "127.0.0.1:19091" {
+		t.Fatalf("unexpected extracted controller: %q", m.Service().ExternalController)
+	}
+	if _, err := os.Stat(filepath.Join(home, "service.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("explicit mode should not create service.yaml, got %v", err)
+	}
+}

@@ -150,7 +150,14 @@ func New(opts Options) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc = config.ExtractServiceConfig(raw, homeDir, localPath)
+	sourcePath := localPath
+	if opts.Explicit && opts.ExplicitPath != "" && !C.Path.IsSafePath(opts.ExplicitPath) {
+		// Explicit -f configs may live outside homeDir; they are not persisted
+		// as config sources, so keep a safe default source entry for the
+		// transient service config.
+		sourcePath = defaultLocalPath
+	}
+	svc = config.ExtractServiceConfig(raw, homeDir, sourcePath)
 	if err := svc.NormalizeAndValidate(homeDir, defaultLocalPath); err != nil {
 		return nil, err
 	}
