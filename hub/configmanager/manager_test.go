@@ -192,6 +192,24 @@ func TestManagerExplicitModeAndError(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "service.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("explicit mode should not create service.yaml, got %v", err)
 	}
+
+	var mu sync.Mutex
+	var applied []byte
+	m.SetApplier(func(clashBytes []byte, svc *config.ServiceConfig) error {
+		mu.Lock()
+		applied = append([]byte(nil), clashBytes...)
+		mu.Unlock()
+		return nil
+	})
+	if err := m.ApplyActive(context.Background()); err != nil {
+		t.Fatalf("ApplyActive explicit: %v", err)
+	}
+	mu.Lock()
+	got := string(applied)
+	mu.Unlock()
+	if got != string(explicitBytes) {
+		t.Fatalf("expected explicit bytes after ApplyActive, got %q", got)
+	}
 }
 
 func TestManagerExplicitPathOutsideHome(t *testing.T) {

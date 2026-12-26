@@ -1,13 +1,16 @@
 package route
 
 import (
+	"context"
 	"net/netip"
 	"path/filepath"
+	"time"
 
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/component/updater"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub/configmanager"
 	"github.com/metacubex/mihomo/hub/executor"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
@@ -26,6 +29,7 @@ func configRouter() http.Handler {
 		r.Put("/", updateConfigs)
 		r.Post("/geo", updateGeoDatabases)
 		r.Patch("/", patchConfigs)
+		r.Post("/reset", resetConfigs)
 		r.Put("/proxy", updateProxyControl)
 	}
 	return r
@@ -144,6 +148,23 @@ func proxyControlResponse() render.M {
 
 func getProxyControl(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, proxyControlResponse())
+}
+
+func resetConfigs(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	if err := m.ApplyActive(ctx); err != nil {
+		render.Status(r, http.StatusBadGateway)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{"status": "ok"})
 }
 
 func updateProxyControl(w http.ResponseWriter, r *http.Request) {

@@ -385,6 +385,16 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 	if svc == nil {
 		return errors.New("service config is not initialized")
 	}
+	if m.explicit {
+		data, err := m.ResolveActive()
+		if err != nil {
+			return err
+		}
+		if applier == nil {
+			return errors.New("config applier is not configured")
+		}
+		return applier(data, svc)
+	}
 	src, ok := svc.ActiveSource()
 	if !ok {
 		return fmt.Errorf("active config source %q not found", svc.ActiveConfigSource)

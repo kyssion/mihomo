@@ -148,6 +148,7 @@ export function SettingsPage() {
   const [forceReload, setForceReload] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
 
   const [storageKey, setStorageKey] = useLocalStorage<string>('mihomo.storageKey', '');
   const [storageValue, setStorageValue] = useState('');
@@ -423,6 +424,14 @@ export function SettingsPage() {
     void doJob('restart', '已发送重启指令', () => api.post('/restart'));
   };
 
+  const restoreConfig = () => {
+    setConfirmRestore(false);
+    void doJob('restore', '已还原为当前配置源配置', async () => {
+      await api.post('/configs/reset');
+      await refreshConfig();
+    });
+  };
+
   const addStorageKey = (key: string) => {
     setStorageKeys([key, ...storageKeys.filter((item) => item !== key)].slice(0, 12));
   };
@@ -517,7 +526,19 @@ export function SettingsPage() {
           </span>
         }
         subtitle="修改后会通过 PATCH /configs 立即生效，无需重启"
-        actions={<Badge tone="info">实时生效</Badge>}
+        actions={
+          <div className="card-actions">
+            <Badge tone="info">实时生效</Badge>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy !== null || savingGeneral || savingTun || savingTuic}
+              onClick={() => setConfirmRestore(true)}
+            >
+              <RotateCcw size={14} /> 一键还原
+            </button>
+          </div>
+        }
       >
         <form className="settings-form" onSubmit={saveGeneral}>
           <div className="form-section">
@@ -676,7 +697,7 @@ export function SettingsPage() {
               {savingGeneral ? <Spinner /> : <Save size={15} />}
               保存并应用
             </button>
-            <span className="muted">修改的是运行中配置，不会写回磁盘文件</span>
+            <span className="muted">修改的是运行中配置，不会写回磁盘文件；可使用「一键还原」恢复为当前配置源配置</span>
           </div>
         </form>
       </Card>
@@ -1408,6 +1429,26 @@ export function SettingsPage() {
         }
       >
         <p className="modal-text">确定要重启 mihomo 内核吗？所有活动连接都会断开，页面可能需要重新加载。</p>
+      </Modal>
+
+      <Modal
+        open={confirmRestore}
+        title="一键还原配置"
+        onClose={() => setConfirmRestore(false)}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmRestore(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void restoreConfig()}>
+              确认还原
+            </button>
+          </>
+        }
+      >
+        <p className="modal-text">
+          将重新加载当前生效配置源（本地配置文件或远程订阅）并重新应用，清除本页面以及其它运行时的临时修改。若当前处于代理暂停状态，代理会保持暂停，修改在启动代理后生效。
+        </p>
       </Modal>
     </div>
   );
