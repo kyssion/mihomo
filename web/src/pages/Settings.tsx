@@ -1,0 +1,1414 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  Bug,
+  ChevronDown,
+  ChevronRight,
+  CloudUpload,
+  Database,
+  FileCode2,
+  Globe2,
+  HardDrive,
+  Power,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Settings2,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import { splitLines } from '../lib/format';
+import { useLocalStorage } from '../lib/hooks';
+import { useApp } from '../context/AppContext';
+import { Badge, Card, Field, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
+import type { LogLevel, Mode, TuicServerConfig } from '../types';
+
+interface GeneralForm {
+  mode: Mode;
+  logLevel: LogLevel;
+  port: string;
+  socksPort: string;
+  mixedPort: string;
+  redirPort: string;
+  tproxyPort: string;
+  ssConfig: string;
+  vmessConfig: string;
+  allowLan: boolean;
+  bindAddress: string;
+  skipAuthPrefixes: string;
+  lanAllowedIPs: string;
+  lanDisallowedIPs: string;
+  ipv6: boolean;
+  sniffing: boolean;
+  tcpConcurrent: boolean;
+  findProcessMode: 'strict' | 'always' | 'off';
+  interfaceName: string;
+}
+
+interface TunForm {
+  enable: boolean;
+  stack: string;
+  device: string;
+  autoRoute: boolean;
+  autoDetectInterface: boolean;
+  strictRoute: boolean;
+  autoRedirect: boolean;
+  dnsMode: string;
+  dnsHijack: string;
+  mtu: string;
+  gso: boolean;
+  gsoMaxSize: string;
+  endpointIndependentNat: boolean;
+  udpTimeout: string;
+  icmpTimeout: string;
+  disableIcmpForwarding: boolean;
+  congestionController: string;
+  routeAddress: string;
+  routeAddressSet: string;
+  routeExcludeAddress: string;
+  routeExcludeAddressSet: string;
+  includeInterface: string;
+  excludeInterface: string;
+  includeUid: string;
+  includeUidRange: string;
+  excludeUid: string;
+  excludeUidRange: string;
+  includePackage: string;
+  excludePackage: string;
+  includeMacAddress: string;
+  excludeMacAddress: string;
+  inet6Address: string;
+  iproute2TableIndex: string;
+  iproute2RuleIndex: string;
+  autoRedirectInputMark: string;
+  autoRedirectOutputMark: string;
+  autoRedirectFallbackRuleIndex: string;
+  loopbackAddress: string;
+  inet4RouteAddress: string;
+  inet6RouteAddress: string;
+  inet4RouteExcludeAddress: string;
+  inet6RouteExcludeAddress: string;
+  includeAndroidUser: string;
+  fileDescriptor: string;
+  recvmsgx: boolean;
+  sendmsgx: boolean;
+  processorsPerChannel: string;
+}
+
+interface TuicForm {
+  enable: boolean;
+  listen: string;
+  token: string;
+  users: string;
+  certificate: string;
+  privateKey: string;
+  congestionController: string;
+  maxIdleTime: string;
+  authenticationTimeout: string;
+  alpn: string;
+  maxUdpRelayPacketSize: string;
+  cwnd: string;
+  bbrProfile: string;
+}
+
+function toNumber(value: string): number {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function splitNumbers(value: string): number[] {
+  return splitLines(value)
+    .map((item) => Number.parseInt(item, 10))
+    .filter((item) => Number.isFinite(item) && item >= 0);
+}
+
+function normalizeStack(stack: string | undefined): string {
+  const value = (stack ?? 'mips').toLowerCase();
+  if (value === 'gvisor' || value === 'mixed' || value === 'system' || value === 'mips') return value;
+  return 'mips';
+}
+
+function joinList(values: string[] | null | undefined): string {
+  return (values ?? []).join('\n');
+}
+
+export function SettingsPage() {
+  const { config, configLoading, patchConfig, refreshConfig, toast } = useApp();
+  const [general, setGeneral] = useState<GeneralForm | null>(null);
+  const [tun, setTun] = useState<TunForm | null>(null);
+  const [tuic, setTuic] = useState<TuicForm | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showTuic, setShowTuic] = useState(false);
+  const [showYaml, setShowYaml] = useState(false);
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const [savingTun, setSavingTun] = useState(false);
+  const [savingTuic, setSavingTuic] = useState(false);
+  const [yaml, setYaml] = useState('');
+  const [reloadPath, setReloadPath] = useState('');
+  const [forceReload, setForceReload] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmRestart, setConfirmRestart] = useState(false);
+
+  const [storageKey, setStorageKey] = useLocalStorage<string>('mihomo.storageKey', '');
+  const [storageValue, setStorageValue] = useState('');
+  const [storageKeys, setStorageKeys] = useLocalStorage<string[]>('mihomo.storageKeys', []);
+
+  useEffect(() => {
+    if (!config) return;
+    const tunCfg = config.tun;
+    const tuicCfg: Partial<TuicServerConfig> = config['tuic-server'] ?? {};
+    setGeneral({
+      mode: config.mode ?? 'rule',
+      logLevel: config['log-level'] ?? 'info',
+      port: String(config.port ?? 0),
+      socksPort: String(config['socks-port'] ?? 0),
+      mixedPort: String(config['mixed-port'] ?? 0),
+      redirPort: String(config['redir-port'] ?? 0),
+      tproxyPort: String(config['tproxy-port'] ?? 0),
+      ssConfig: config['ss-config'] ?? '',
+      vmessConfig: config['vmess-config'] ?? '',
+      allowLan: !!config['allow-lan'],
+      bindAddress: config['bind-address'] ?? '*',
+      skipAuthPrefixes: joinList(config['skip-auth-prefixes']),
+      lanAllowedIPs: joinList(config['lan-allowed-ips']),
+      lanDisallowedIPs: joinList(config['lan-disallowed-ips']),
+      ipv6: !!config.ipv6,
+      sniffing: !!config.sniffing,
+      tcpConcurrent: !!config['tcp-concurrent'],
+      findProcessMode: config['find-process-mode'] ?? 'strict',
+      interfaceName: config['interface-name'] ?? '',
+    });
+    setTun({
+      enable: !!tunCfg?.enable,
+      stack: normalizeStack(tunCfg?.stack),
+      device: tunCfg?.device ?? '',
+      autoRoute: !!tunCfg?.['auto-route'],
+      autoDetectInterface: !!tunCfg?.['auto-detect-interface'],
+      strictRoute: !!tunCfg?.['strict-route'],
+      autoRedirect: !!tunCfg?.['auto-redirect'],
+      dnsMode: tunCfg?.['dns-mode'] ?? '',
+      dnsHijack: joinList(tunCfg?.['dns-hijack']),
+      mtu: String(tunCfg?.mtu ?? 0),
+      gso: !!tunCfg?.gso,
+      gsoMaxSize: String(tunCfg?.['gso-max-size'] ?? 0),
+      endpointIndependentNat: !!tunCfg?.['endpoint-independent-nat'],
+      udpTimeout: String(tunCfg?.['udp-timeout'] ?? 0),
+      icmpTimeout: String(tunCfg?.['icmp-timeout'] ?? 0),
+      disableIcmpForwarding: !!tunCfg?.['disable-icmp-forwarding'],
+      congestionController: tunCfg?.['congestion-controller'] || 'cubic',
+      routeAddress: joinList(tunCfg?.['route-address']),
+      routeAddressSet: joinList(tunCfg?.['route-address-set']),
+      routeExcludeAddress: joinList(tunCfg?.['route-exclude-address']),
+      routeExcludeAddressSet: joinList(tunCfg?.['route-exclude-address-set']),
+      includeInterface: joinList(tunCfg?.['include-interface']),
+      excludeInterface: joinList(tunCfg?.['exclude-interface']),
+      includeUid: joinList((tunCfg?.['include-uid'] ?? []).map(String)),
+      includeUidRange: joinList(tunCfg?.['include-uid-range']),
+      excludeUid: joinList((tunCfg?.['exclude-uid'] ?? []).map(String)),
+      excludeUidRange: joinList(tunCfg?.['exclude-uid-range']),
+      includePackage: joinList(tunCfg?.['include-package']),
+      excludePackage: joinList(tunCfg?.['exclude-package']),
+      includeMacAddress: joinList(tunCfg?.['include-mac-address']),
+      excludeMacAddress: joinList(tunCfg?.['exclude-mac-address']),
+      inet6Address: joinList(tunCfg?.['inet6-address']),
+      iproute2TableIndex: String(tunCfg?.['iproute2-table-index'] ?? 0),
+      iproute2RuleIndex: String(tunCfg?.['iproute2-rule-index'] ?? 0),
+      autoRedirectInputMark: String(tunCfg?.['auto-redirect-input-mark'] ?? 0),
+      autoRedirectOutputMark: String(tunCfg?.['auto-redirect-output-mark'] ?? 0),
+      autoRedirectFallbackRuleIndex: String(tunCfg?.['auto-redirect-iproute2-fallback-rule-index'] ?? 0),
+      loopbackAddress: joinList(tunCfg?.['loopback-address']),
+      inet4RouteAddress: joinList(tunCfg?.['inet4-route-address']),
+      inet6RouteAddress: joinList(tunCfg?.['inet6-route-address']),
+      inet4RouteExcludeAddress: joinList(tunCfg?.['inet4-route-exclude-address']),
+      inet6RouteExcludeAddress: joinList(tunCfg?.['inet6-route-exclude-address']),
+      includeAndroidUser: joinList((tunCfg?.['include-android-user'] ?? []).map(String)),
+      fileDescriptor: String(tunCfg?.['file-descriptor'] ?? 0),
+      recvmsgx: !!tunCfg?.recvmsgx,
+      sendmsgx: !!tunCfg?.sendmsgx,
+      processorsPerChannel: String(tunCfg?.['processors-per-channel'] ?? 0),
+    });
+    setTuic({
+      enable: !!tuicCfg.enable,
+      listen: tuicCfg.listen ?? '',
+      token: joinList(tuicCfg.token),
+      users: Object.entries(tuicCfg.users ?? {})
+        .map(([user, pass]) => `${user}:${pass}`)
+        .join('\n'),
+      certificate: tuicCfg.certificate ?? '',
+      privateKey: tuicCfg['private-key'] ?? '',
+      congestionController: tuicCfg['congestion-controller'] ?? '',
+      maxIdleTime: String(tuicCfg['max-idle-time'] ?? 0),
+      authenticationTimeout: String(tuicCfg['authentication-timeout'] ?? 0),
+      alpn: joinList(tuicCfg.alpn),
+      maxUdpRelayPacketSize: String(tuicCfg['max-udp-relay-packet-size'] ?? 0),
+      cwnd: String(tuicCfg.cwnd ?? 0),
+      bbrProfile: tuicCfg['bbr-profile'] ?? '',
+    });
+  }, [config]);
+
+  const updateGeneral = <K extends keyof GeneralForm>(key: K, value: GeneralForm[K]) => {
+    setGeneral((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const updateTun = <K extends keyof TunForm>(key: K, value: TunForm[K]) => {
+    setTun((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const updateTuic = <K extends keyof TuicForm>(key: K, value: TuicForm[K]) => {
+    setTuic((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const saveGeneral = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!general) return;
+    setSavingGeneral(true);
+    await patchConfig(
+      {
+        mode: general.mode,
+        'log-level': general.logLevel,
+        port: toNumber(general.port),
+        'socks-port': toNumber(general.socksPort),
+        'mixed-port': toNumber(general.mixedPort),
+        'redir-port': toNumber(general.redirPort),
+        'tproxy-port': toNumber(general.tproxyPort),
+        'ss-config': general.ssConfig.trim(),
+        'vmess-config': general.vmessConfig.trim(),
+        'allow-lan': general.allowLan,
+        'bind-address': general.bindAddress,
+        'skip-auth-prefixes': splitLines(general.skipAuthPrefixes),
+        'lan-allowed-ips': splitLines(general.lanAllowedIPs),
+        'lan-disallowed-ips': splitLines(general.lanDisallowedIPs),
+        ipv6: general.ipv6,
+        sniffing: general.sniffing,
+        'tcp-concurrent': general.tcpConcurrent,
+        'find-process-mode': general.findProcessMode,
+        'interface-name': general.interfaceName,
+      },
+      '基本设置已保存并应用',
+    );
+    setSavingGeneral(false);
+  };
+
+  const saveTun = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!tun) return;
+    setSavingTun(true);
+    await patchConfig(
+      {
+        tun: {
+          enable: tun.enable,
+          stack: tun.stack,
+          device: tun.device,
+          'auto-route': tun.autoRoute,
+          'auto-detect-interface': tun.autoDetectInterface,
+          'strict-route': tun.strictRoute,
+          'auto-redirect': tun.autoRedirect,
+          'dns-mode': tun.dnsMode,
+          'dns-hijack': splitLines(tun.dnsHijack),
+          mtu: toNumber(tun.mtu),
+          gso: tun.gso,
+          'gso-max-size': toNumber(tun.gsoMaxSize),
+          'endpoint-independent-nat': tun.endpointIndependentNat,
+          'udp-timeout': toNumber(tun.udpTimeout),
+          'icmp-timeout': toNumber(tun.icmpTimeout),
+          'disable-icmp-forwarding': tun.disableIcmpForwarding,
+          'congestion-controller': tun.congestionController,
+          'route-address': splitLines(tun.routeAddress),
+          'route-address-set': splitLines(tun.routeAddressSet),
+          'route-exclude-address': splitLines(tun.routeExcludeAddress),
+          'route-exclude-address-set': splitLines(tun.routeExcludeAddressSet),
+          'include-interface': splitLines(tun.includeInterface),
+          'exclude-interface': splitLines(tun.excludeInterface),
+          'include-uid': splitNumbers(tun.includeUid),
+          'include-uid-range': splitLines(tun.includeUidRange),
+          'exclude-uid': splitNumbers(tun.excludeUid),
+          'exclude-uid-range': splitLines(tun.excludeUidRange),
+          'include-package': splitLines(tun.includePackage),
+          'exclude-package': splitLines(tun.excludePackage),
+          'include-mac-address': splitLines(tun.includeMacAddress),
+          'exclude-mac-address': splitLines(tun.excludeMacAddress),
+          'inet6-address': splitLines(tun.inet6Address),
+          'iproute2-table-index': toNumber(tun.iproute2TableIndex),
+          'iproute2-rule-index': toNumber(tun.iproute2RuleIndex),
+          'auto-redirect-input-mark': toNumber(tun.autoRedirectInputMark),
+          'auto-redirect-output-mark': toNumber(tun.autoRedirectOutputMark),
+          'auto-redirect-iproute2-fallback-rule-index': toNumber(tun.autoRedirectFallbackRuleIndex),
+          'loopback-address': splitLines(tun.loopbackAddress),
+          'inet4-route-address': splitLines(tun.inet4RouteAddress),
+          'inet6-route-address': splitLines(tun.inet6RouteAddress),
+          'inet4-route-exclude-address': splitLines(tun.inet4RouteExcludeAddress),
+          'inet6-route-exclude-address': splitLines(tun.inet6RouteExcludeAddress),
+          'include-android-user': splitNumbers(tun.includeAndroidUser),
+          'file-descriptor': toNumber(tun.fileDescriptor),
+          recvmsgx: tun.recvmsgx,
+          sendmsgx: tun.sendmsgx,
+          'processors-per-channel': toNumber(tun.processorsPerChannel),
+        },
+      },
+      tun.enable ? 'TUN 设置已保存并尝试启用' : 'TUN 设置已保存',
+    );
+    setSavingTun(false);
+  };
+
+  const saveTuic = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!tuic) return;
+    const users: Record<string, string> = {};
+    for (const line of splitLines(tuic.users)) {
+      const index = line.indexOf(':');
+      if (index > 0) {
+        users[line.slice(0, index).trim()] = line.slice(index + 1).trim();
+      }
+    }
+    setSavingTuic(true);
+    await patchConfig(
+      {
+        'tuic-server': {
+          enable: tuic.enable,
+          listen: tuic.listen.trim(),
+          token: splitLines(tuic.token),
+          users,
+          certificate: tuic.certificate.trim(),
+          'private-key': tuic.privateKey.trim(),
+          'congestion-controller': tuic.congestionController.trim(),
+          'max-idle-time': toNumber(tuic.maxIdleTime),
+          'authentication-timeout': toNumber(tuic.authenticationTimeout),
+          alpn: splitLines(tuic.alpn),
+          'max-udp-relay-packet-size': toNumber(tuic.maxUdpRelayPacketSize),
+          cwnd: toNumber(tuic.cwnd),
+          'bbr-profile': tuic.bbrProfile.trim(),
+        },
+      },
+      'TUIC 服务端设置已保存',
+    );
+    setSavingTuic(false);
+  };
+
+  const doJob = async (key: string, message: string, job: () => Promise<unknown>) => {
+    setBusy(key);
+    try {
+      await job();
+      toast(message, 'success');
+    } catch (err) {
+      toast((err as Error).message || '操作失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const forceQuery = forceReload ? '?force=true' : '';
+
+  const reloadConfigFile = () => {
+    void doJob('reload', '配置文件已重新加载', async () => {
+      await api.put(`/configs${forceQuery}`, { path: reloadPath.trim() });
+      await refreshConfig();
+    });
+  };
+
+  const applyYaml = () => {
+    if (!yaml.trim()) {
+      toast('请先粘贴 YAML 配置内容', 'error');
+      return;
+    }
+    void doJob('yaml', '配置已应用', async () => {
+      await api.put(`/configs${forceQuery}`, { payload: yaml });
+      setYaml('');
+      setShowYaml(false);
+      await refreshConfig();
+    });
+  };
+
+  const restartCore = async () => {
+    setConfirmRestart(false);
+    void doJob('restart', '已发送重启指令', () => api.post('/restart'));
+  };
+
+  const addStorageKey = (key: string) => {
+    setStorageKeys([key, ...storageKeys.filter((item) => item !== key)].slice(0, 12));
+  };
+
+  const loadStorage = async () => {
+    const key = storageKey.trim();
+    if (!key) {
+      toast('请输入存储键名', 'error');
+      return;
+    }
+    setBusy('storage-get');
+    try {
+      const value = await api.get<unknown>(`/storage/${encodeURIComponent(key)}`);
+      setStorageValue(value === null || value === undefined ? '' : JSON.stringify(value, null, 2));
+      addStorageKey(key);
+      toast(value === null || value === undefined ? '该键不存在或为空' : '读取成功', value === null ? 'info' : 'success');
+    } catch (err) {
+      toast((err as Error).message || '读取失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveStorage = async () => {
+    const key = storageKey.trim();
+    if (!key) {
+      toast('请输入存储键名', 'error');
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(storageValue);
+    } catch {
+      toast('存储值必须是合法的 JSON 格式', 'error');
+      return;
+    }
+    setBusy('storage-put');
+    try {
+      await api.put(`/storage/${encodeURIComponent(key)}`, parsed);
+      addStorageKey(key);
+      toast('存储已保存', 'success');
+    } catch (err) {
+      toast((err as Error).message || '保存失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const deleteStorage = async () => {
+    const key = storageKey.trim();
+    if (!key) {
+      toast('请输入存储键名', 'error');
+      return;
+    }
+    setBusy('storage-del');
+    try {
+      await api.delete(`/storage/${encodeURIComponent(key)}`);
+      setStorageValue('');
+      setStorageKeys(storageKeys.filter((item) => item !== key));
+      toast('存储已删除', 'success');
+    } catch (err) {
+      toast((err as Error).message || '删除失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (configLoading && !config) {
+    return (
+      <Card>
+        <div className="center-loading">
+          <Spinner size={22} /> 正在加载配置…
+        </div>
+      </Card>
+    );
+  }
+
+  if (!config || !general || !tun || !tuic) {
+    return (
+      <Card>
+        <div className="center-loading">无法获取配置信息</div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="page-stack">
+      <Card
+        title={
+          <span className="title-with-icon">
+            <Settings2 size={18} /> 基本设置
+          </span>
+        }
+        subtitle="修改后会通过 PATCH /configs 立即生效，无需重启"
+        actions={<Badge tone="info">实时生效</Badge>}
+      >
+        <form className="settings-form" onSubmit={saveGeneral}>
+          <div className="form-section">
+            <h4>运行模式</h4>
+            <div className="form-grid">
+              <div className="field">
+                <span className="field-label">代理模式</span>
+                <Segmented<Mode>
+                  value={general.mode}
+                  options={[
+                    { value: 'rule', label: '规则 Rule' },
+                    { value: 'global', label: '全局 Global' },
+                    { value: 'direct', label: '直连 Direct' },
+                  ]}
+                  onChange={(value) => updateGeneral('mode', value)}
+                />
+              </div>
+              <Field label="日志级别">
+                <select
+                  className="select"
+                  value={general.logLevel}
+                  onChange={(event) => updateGeneral('logLevel', event.target.value as LogLevel)}
+                >
+                  <option value="debug">debug</option>
+                  <option value="info">info</option>
+                  <option value="warning">warning</option>
+                  <option value="error">error</option>
+                  <option value="silent">silent</option>
+                </select>
+              </Field>
+              <Field label="进程匹配模式" hint="strict 由内核判断，always 强制查找，off 关闭">
+                <select
+                  className="select"
+                  value={general.findProcessMode}
+                  onChange={(event) => updateGeneral('findProcessMode', event.target.value as GeneralForm['findProcessMode'])}
+                >
+                  <option value="strict">strict</option>
+                  <option value="always">always</option>
+                  <option value="off">off</option>
+                </select>
+              </Field>
+              <Field label="出口网卡" hint="留空表示自动 / 使用默认路由">
+                <input
+                  className="input"
+                  value={general.interfaceName}
+                  onChange={(event) => updateGeneral('interfaceName', event.target.value)}
+                  placeholder="例如 en0"
+                />
+              </Field>
+            </div>
+          </div>
+
+          <div className="form-section">
+            <h4>入站端口</h4>
+            <div className="form-grid form-grid-5">
+              <Field label="Mixed 端口">
+                <input className="input" inputMode="numeric" value={general.mixedPort} onChange={(event) => updateGeneral('mixedPort', event.target.value)} />
+              </Field>
+              <Field label="HTTP 端口">
+                <input className="input" inputMode="numeric" value={general.port} onChange={(event) => updateGeneral('port', event.target.value)} />
+              </Field>
+              <Field label="SOCKS 端口">
+                <input className="input" inputMode="numeric" value={general.socksPort} onChange={(event) => updateGeneral('socksPort', event.target.value)} />
+              </Field>
+              <Field label="Redir 端口">
+                <input className="input" inputMode="numeric" value={general.redirPort} onChange={(event) => updateGeneral('redirPort', event.target.value)} />
+              </Field>
+              <Field label="TProxy 端口">
+                <input className="input" inputMode="numeric" value={general.tproxyPort} onChange={(event) => updateGeneral('tproxyPort', event.target.value)} />
+              </Field>
+            </div>
+            <div className="form-grid">
+              <Field label="内嵌 ShadowSocks 服务 (ss-config)" hint="填写 ss:// 分享链接，留空关闭">
+                <input
+                  className="input"
+                  value={general.ssConfig}
+                  onChange={(event) => updateGeneral('ssConfig', event.target.value)}
+                  placeholder="ss://..."
+                />
+              </Field>
+              <Field label="内嵌 VMess 服务 (vmess-config)" hint="填写 vmess:// 分享链接，留空关闭">
+                <input
+                  className="input"
+                  value={general.vmessConfig}
+                  onChange={(event) => updateGeneral('vmessConfig', event.target.value)}
+                  placeholder="vmess://..."
+                />
+              </Field>
+            </div>
+            <div className="field-hint">端口设为 0 表示关闭对应入站监听。</div>
+          </div>
+
+          <div className="form-section">
+            <h4>访问与网络</h4>
+            <Field label="绑定地址" hint="仅允许局域网开启时生效，* 表示所有地址">
+              <input className="input" value={general.bindAddress} onChange={(event) => updateGeneral('bindAddress', event.target.value)} />
+            </Field>
+            <div className="switch-grid">
+              <SwitchRow
+                title="允许局域网连接"
+                description="让其他设备使用本机代理"
+                checked={general.allowLan}
+                onChange={(value) => updateGeneral('allowLan', value)}
+              />
+              <SwitchRow
+                title="启用 IPv6"
+                description="全局 IPv6 开关，关闭后屏蔽 IPv6 流量"
+                checked={general.ipv6}
+                onChange={(value) => updateGeneral('ipv6', value)}
+              />
+              <SwitchRow
+                title="域名嗅探"
+                description="从 TLS/HTTP/QUIC 数据中嗅探目标域名（需配置中启用 sniffer 才会生效）"
+                checked={general.sniffing}
+                onChange={(value) => updateGeneral('sniffing', value)}
+              />
+              <SwitchRow
+                title="TCP 并发拨号"
+                description="向多个解析 IP 同时发起连接并取最快成功者"
+                checked={general.tcpConcurrent}
+                onChange={(value) => updateGeneral('tcpConcurrent', value)}
+              />
+            </div>
+            <div className="form-grid">
+              <Field label="跳过认证的 IP 段 (skip-auth-prefixes)" hint="每行一个 CIDR，来自这些地址的连接无需认证">
+                <textarea
+                  className="textarea textarea-sm"
+                  rows={3}
+                  value={general.skipAuthPrefixes}
+                  onChange={(event) => updateGeneral('skipAuthPrefixes', event.target.value)}
+                  placeholder={'127.0.0.1/8\n::1/128'}
+                />
+              </Field>
+              <Field label="允许的局域网 IP 段 (lan-allowed-ips)" hint="每行一个 CIDR，留空将拒绝所有局域网连接">
+                <textarea
+                  className="textarea textarea-sm"
+                  rows={3}
+                  value={general.lanAllowedIPs}
+                  onChange={(event) => updateGeneral('lanAllowedIPs', event.target.value)}
+                  placeholder={'0.0.0.0/0\n::/0'}
+                />
+              </Field>
+              <Field label="禁止的局域网 IP 段 (lan-disallowed-ips)" hint="黑名单优先级高于白名单，每行一个 CIDR">
+                <textarea
+                  className="textarea textarea-sm"
+                  rows={3}
+                  value={general.lanDisallowedIPs}
+                  onChange={(event) => updateGeneral('lanDisallowedIPs', event.target.value)}
+                />
+              </Field>
+            </div>
+          </div>
+
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" disabled={savingGeneral}>
+              {savingGeneral ? <Spinner /> : <Save size={15} />}
+              保存并应用
+            </button>
+            <span className="muted">修改的是运行中配置，不会写回磁盘文件</span>
+          </div>
+        </form>
+      </Card>
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <SlidersHorizontal size={18} /> TUN 模式
+          </span>
+        }
+        subtitle="虚拟网卡透明代理，启用通常需要管理员 / root 权限"
+        actions={<Badge tone={tun.enable ? 'success' : 'neutral'}>{tun.enable ? '已启用' : '未启用'}</Badge>}
+      >
+        <form className="settings-form" onSubmit={saveTun}>
+          <div className="form-section">
+            <SwitchRow
+              title="启用 TUN"
+              description="接管系统流量，配合规则与 DNS 实现全局透明代理"
+              checked={tun.enable}
+              onChange={(value) => updateTun('enable', value)}
+            />
+            <div className="form-grid">
+              <Field label="协议栈" hint="gVisor 需要编译时带 with_gvisor 标签；mips 为默认方案">
+                <select className="select" value={tun.stack} onChange={(event) => updateTun('stack', event.target.value)}>
+                  <option value="mips">mips</option>
+                  <option value="mixed">mixed</option>
+                  <option value="system">system</option>
+                  <option value="gvisor">gvisor</option>
+                </select>
+              </Field>
+              <Field label="设备名称" hint="留空自动选择（macOS 为 utunN）">
+                <input className="input" value={tun.device} onChange={(event) => updateTun('device', event.target.value)} placeholder="Meta / utun / tun" />
+              </Field>
+              <Field label="MTU" hint="0 使用默认值 9000">
+                <input className="input" inputMode="numeric" value={tun.mtu} onChange={(event) => updateTun('mtu', event.target.value)} />
+              </Field>
+              <Field label="DNS 模式">
+                <select className="select" value={tun.dnsMode} onChange={(event) => updateTun('dnsMode', event.target.value)}>
+                  <option value="">自动（默认）</option>
+                  <option value="disabled">disabled - 不设置系统 DNS</option>
+                  <option value="native">native - 将 TUN 地址设为系统 DNS</option>
+                  <option value="hijack">hijack - 额外劫持 53 端口流量</option>
+                </select>
+              </Field>
+              <Field label="拥塞控制" hint="仅 mips 协议栈生效">
+                <select
+                  className="select"
+                  value={tun.congestionController}
+                  onChange={(event) => updateTun('congestionController', event.target.value)}
+                >
+                  <option value="cubic">cubic</option>
+                  <option value="reno">reno</option>
+                  <option value="bbr">bbr</option>
+                  <option value="bbr3">bbr3</option>
+                </select>
+              </Field>
+            </div>
+            <Field label="DNS 劫持地址" hint="每行一个，例如 any:53、0.0.0.0:53、[::]:53">
+              <textarea
+                className="textarea textarea-sm"
+                rows={2}
+                value={tun.dnsHijack}
+                onChange={(event) => updateTun('dnsHijack', event.target.value)}
+                placeholder="0.0.0.0:53"
+              />
+            </Field>
+          </div>
+
+          <div className="form-section">
+            <h4>路由行为</h4>
+            <div className="switch-grid">
+              <SwitchRow
+                title="自动路由 (auto-route)"
+                description="自动配置系统路由表，将流量导入 TUN"
+                checked={tun.autoRoute}
+                onChange={(value) => updateTun('autoRoute', value)}
+              />
+              <SwitchRow
+                title="自动识别出口网卡"
+                description="避免 TUN 回环，自动绑定物理出口网卡"
+                checked={tun.autoDetectInterface}
+                onChange={(value) => updateTun('autoDetectInterface', value)}
+              />
+              <SwitchRow
+                title="严格路由 (strict-route)"
+                description="阻止流量绕过 TUN 泄漏，设备间可能无法互访"
+                checked={tun.strictRoute}
+                onChange={(value) => updateTun('strictRoute', value)}
+              />
+              <SwitchRow
+                title="自动重定向 (auto-redirect)"
+                description="仅 Linux，需要 auto-route，自动配置 iptables/nftables"
+                checked={tun.autoRedirect}
+                onChange={(value) => updateTun('autoRedirect', value)}
+              />
+              <SwitchRow
+                title="端点无关 NAT"
+                description="endpoint-independent-nat，便于部分 P2P/UDP 应用"
+                checked={tun.endpointIndependentNat}
+                onChange={(value) => updateTun('endpointIndependentNat', value)}
+              />
+              <SwitchRow
+                title="禁用 ICMP 转发"
+                description="避免某些环境下的 ICMP 环回问题"
+                checked={tun.disableIcmpForwarding}
+                onChange={(value) => updateTun('disableIcmpForwarding', value)}
+              />
+              <SwitchRow
+                title="GSO"
+                description="通用分段卸载，仅 Linux 支持"
+                checked={tun.gso}
+                onChange={(value) => updateTun('gso', value)}
+              />
+            </div>
+            <div className="form-grid">
+              <Field label="GSO 最大尺寸">
+                <input className="input" inputMode="numeric" value={tun.gsoMaxSize} onChange={(event) => updateTun('gsoMaxSize', event.target.value)} />
+              </Field>
+              <Field label="UDP 超时（秒）" hint="0 使用默认值">
+                <input className="input" inputMode="numeric" value={tun.udpTimeout} onChange={(event) => updateTun('udpTimeout', event.target.value)} />
+              </Field>
+              <Field label="ICMP 超时（秒）" hint="0 使用默认值">
+                <input className="input" inputMode="numeric" value={tun.icmpTimeout} onChange={(event) => updateTun('icmpTimeout', event.target.value)} />
+              </Field>
+            </div>
+          </div>
+
+          <div className="form-section">
+            <button type="button" className="collapse-btn" onClick={() => setShowAdvanced((v) => !v)}>
+              {showAdvanced ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              高级路由与过滤选项
+            </button>
+            {showAdvanced && (
+              <div className="advanced-grid">
+                <Field label="自定义路由地址 (route-address)" hint="每行一个 CIDR；启用 auto-route 时替代默认路由">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tun.routeAddress}
+                    onChange={(event) => updateTun('routeAddress', event.target.value)}
+                    placeholder={'0.0.0.0/1\n128.0.0.0/1'}
+                  />
+                </Field>
+                <Field label="路由地址规则集 (route-address-set)" hint="每行一个 rule-provider 名称，仅作用 Linux+nftables">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tun.routeAddressSet}
+                    onChange={(event) => updateTun('routeAddressSet', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除路由地址 (route-exclude-address)" hint="每行一个 CIDR">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tun.routeExcludeAddress}
+                    onChange={(event) => updateTun('routeExcludeAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除路由规则集 (route-exclude-address-set)" hint="每行一个 rule-provider 名称">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tun.routeExcludeAddressSet}
+                    onChange={(event) => updateTun('routeExcludeAddressSet', event.target.value)}
+                  />
+                </Field>
+                <Field label="IPv4 路由地址 (inet4-route-address)" hint="每行一个 CIDR">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.inet4RouteAddress}
+                    onChange={(event) => updateTun('inet4RouteAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="IPv6 路由地址 (inet6-route-address)" hint="每行一个 CIDR">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.inet6RouteAddress}
+                    onChange={(event) => updateTun('inet6RouteAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="IPv4 排除路由地址 (inet4-route-exclude-address)" hint="每行一个 CIDR">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.inet4RouteExcludeAddress}
+                    onChange={(event) => updateTun('inet4RouteExcludeAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="IPv6 排除路由地址 (inet6-route-exclude-address)" hint="每行一个 CIDR">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.inet6RouteExcludeAddress}
+                    onChange={(event) => updateTun('inet6RouteExcludeAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="TUN IPv6 地址 (inet6-address)" hint="每行一个 CIDR，例如 fdfe:dcba:9876::1/126">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.inet6Address}
+                    onChange={(event) => updateTun('inet6Address', event.target.value)}
+                  />
+                </Field>
+                <Field label="回环地址 (loopback-address)" hint="每行一个 IP">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.loopbackAddress}
+                    onChange={(event) => updateTun('loopbackAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="包含接口 (include-interface)" hint="每行一个接口名，默认不限制">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.includeInterface}
+                    onChange={(event) => updateTun('includeInterface', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除接口 (exclude-interface)" hint="每行一个接口名">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeInterface}
+                    onChange={(event) => updateTun('excludeInterface', event.target.value)}
+                  />
+                </Field>
+                <Field label="包含 UID (include-uid)" hint="每行一个数字，仅 Linux">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.includeUid}
+                    onChange={(event) => updateTun('includeUid', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除 UID (exclude-uid)" hint="每行一个数字，仅 Linux">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeUid}
+                    onChange={(event) => updateTun('excludeUid', event.target.value)}
+                  />
+                </Field>
+                <Field label="包含 UID 范围 (include-uid-range)" hint="每行一个，例如 1000:9999，仅 Linux">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.includeUidRange}
+                    onChange={(event) => updateTun('includeUidRange', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除 UID 范围 (exclude-uid-range)" hint="每行一个，例如 1000:9999">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeUidRange}
+                    onChange={(event) => updateTun('excludeUidRange', event.target.value)}
+                  />
+                </Field>
+                <Field label="包含应用包名 (include-package)" hint="Android 专用，每行一个包名">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.includePackage}
+                    onChange={(event) => updateTun('includePackage', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除应用包名 (exclude-package)" hint="Android 专用，每行一个包名">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludePackage}
+                    onChange={(event) => updateTun('excludePackage', event.target.value)}
+                  />
+                </Field>
+                <Field label="包含 Android 用户 (include-android-user)" hint="每行一个数字，Android 专用">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.includeAndroidUser}
+                    onChange={(event) => updateTun('includeAndroidUser', event.target.value)}
+                  />
+                </Field>
+                <Field label="包含 MAC 地址 (include-mac-address)" hint="每行一个 MAC">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.includeMacAddress}
+                    onChange={(event) => updateTun('includeMacAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除 MAC 地址 (exclude-mac-address)" hint="每行一个 MAC">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeMacAddress}
+                    onChange={(event) => updateTun('excludeMacAddress', event.target.value)}
+                  />
+                </Field>
+                <Field label="iproute2 表索引 (iproute2-table-index)" hint="0 使用默认值">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.iproute2TableIndex}
+                    onChange={(event) => updateTun('iproute2TableIndex', event.target.value)}
+                  />
+                </Field>
+                <Field label="iproute2 规则索引 (iproute2-rule-index)" hint="0 使用默认值">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.iproute2RuleIndex}
+                    onChange={(event) => updateTun('iproute2RuleIndex', event.target.value)}
+                  />
+                </Field>
+                <Field label="自动重定向输入标记 (auto-redirect-input-mark)" hint="0 使用默认值，仅 Linux">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.autoRedirectInputMark}
+                    onChange={(event) => updateTun('autoRedirectInputMark', event.target.value)}
+                  />
+                </Field>
+                <Field label="自动重定向输出标记 (auto-redirect-output-mark)" hint="0 使用默认值，仅 Linux">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.autoRedirectOutputMark}
+                    onChange={(event) => updateTun('autoRedirectOutputMark', event.target.value)}
+                  />
+                </Field>
+                <Field label="auto-redirect 回退规则索引" hint="0 使用默认值，仅 Linux">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.autoRedirectFallbackRuleIndex}
+                    onChange={(event) => updateTun('autoRedirectFallbackRuleIndex', event.target.value)}
+                  />
+                </Field>
+                <Field label="TUN 文件描述符 (file-descriptor)" hint="0 不使用已有 fd">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.fileDescriptor}
+                    onChange={(event) => updateTun('fileDescriptor', event.target.value)}
+                  />
+                </Field>
+                <Field label="每通道处理器数 (processors-per-channel)" hint="gVisor 专用，默认 1">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tun.processorsPerChannel}
+                    onChange={(event) => updateTun('processorsPerChannel', event.target.value)}
+                  />
+                </Field>
+                <div className="switch-column">
+                  <SwitchRow
+                    title="recvmsgx (Darwin)"
+                    description="使用 recvmsg_x 批量接收数据，仅 macOS"
+                    checked={tun.recvmsgx}
+                    onChange={(value) => updateTun('recvmsgx', value)}
+                  />
+                  <SwitchRow
+                    title="sendmsgx (Darwin)"
+                    description="使用 sendmsg_x 批量发送数据，部分环境可能卡顿，默认关闭"
+                    checked={tun.sendmsgx}
+                    onChange={(value) => updateTun('sendmsgx', value)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" disabled={savingTun}>
+              {savingTun ? <Spinner /> : <Save size={15} />}
+              保存 TUN 设置
+            </button>
+            <span className="muted">TUN 变更会重建虚拟网卡与路由</span>
+          </div>
+        </form>
+      </Card>
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <CloudUpload size={18} /> TUIC 服务端
+          </span>
+        }
+        subtitle="在内核中直接开启 TUIC 代理服务（PATCH /configs 的 tuic-server）"
+        actions={
+          <div className="card-actions">
+            <Badge tone={tuic.enable ? 'success' : 'neutral'}>{tuic.enable ? '已启用' : '未启用'}</Badge>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowTuic((v) => !v)}>
+              {showTuic ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              {showTuic ? '收起' : '展开配置'}
+            </button>
+          </div>
+        }
+      >
+        {showTuic ? (
+          <form className="settings-form" onSubmit={saveTuic}>
+            <div className="form-section">
+              <SwitchRow
+                title="启用 TUIC 服务端"
+                description="需要配置证书与私钥（或使用 token/users 认证）"
+                checked={tuic.enable}
+                onChange={(value) => updateTuic('enable', value)}
+              />
+              <div className="form-grid">
+                <Field label="监听地址 (listen)" hint="例如 0.0.0.0:443">
+                  <input className="input" value={tuic.listen} onChange={(event) => updateTuic('listen', event.target.value)} placeholder="0.0.0.0:443" />
+                </Field>
+                <Field label="拥塞控制">
+                  <input
+                    className="input"
+                    value={tuic.congestionController}
+                    onChange={(event) => updateTuic('congestionController', event.target.value)}
+                    placeholder="bbr / cubic"
+                  />
+                </Field>
+                <Field label="ALPN" hint="每行一个，默认 h3">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tuic.alpn}
+                    onChange={(event) => updateTuic('alpn', event.target.value)}
+                  />
+                </Field>
+                <Field label="BBR Profile" hint="可选，例如 standard / conservative / aggressive">
+                  <input className="input" value={tuic.bbrProfile} onChange={(event) => updateTuic('bbrProfile', event.target.value)} />
+                </Field>
+                <Field label="最大空闲时间 (ms)">
+                  <input className="input" inputMode="numeric" value={tuic.maxIdleTime} onChange={(event) => updateTuic('maxIdleTime', event.target.value)} />
+                </Field>
+                <Field label="认证超时 (ms)">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tuic.authenticationTimeout}
+                    onChange={(event) => updateTuic('authenticationTimeout', event.target.value)}
+                  />
+                </Field>
+                <Field label="UDP 中继最大包长">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tuic.maxUdpRelayPacketSize}
+                    onChange={(event) => updateTuic('maxUdpRelayPacketSize', event.target.value)}
+                  />
+                </Field>
+                <Field label="CWND">
+                  <input className="input" inputMode="numeric" value={tuic.cwnd} onChange={(event) => updateTuic('cwnd', event.target.value)} />
+                </Field>
+              </div>
+              <div className="form-grid">
+                <Field label="Token" hint="每行一个 token">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tuic.token}
+                    onChange={(event) => updateTuic('token', event.target.value)}
+                  />
+                </Field>
+                <Field label="Users" hint="每行一个，格式 user:password">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tuic.users}
+                    onChange={(event) => updateTuic('users', event.target.value)}
+                    placeholder="user:password"
+                  />
+                </Field>
+              </div>
+              <div className="form-grid">
+                <Field label="证书 (certificate)" hint="PEM 内容或证书路径">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tuic.certificate}
+                    onChange={(event) => updateTuic('certificate', event.target.value)}
+                  />
+                </Field>
+                <Field label="私钥 (private-key)" hint="PEM 内容或私钥路径">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={3}
+                    value={tuic.privateKey}
+                    onChange={(event) => updateTuic('privateKey', event.target.value)}
+                  />
+                </Field>
+              </div>
+            </div>
+            <div className="form-actions">
+              <button type="submit" className="btn btn-primary" disabled={savingTuic}>
+                {savingTuic ? <Spinner /> : <Save size={15} />}
+                保存 TUIC 设置
+              </button>
+              <span className="muted">修改后会自动重启 TUIC 监听</span>
+            </div>
+          </form>
+        ) : (
+          <div className="muted collapse-hint">
+            当前监听地址：{tuic.listen || '未设置'} · 展开后可编辑证书、Token、用户、ALPN 与拥塞控制等选项。
+          </div>
+        )}
+      </Card>
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <HardDrive size={18} /> 持久化存储 (Storage)
+          </span>
+        }
+        subtitle="读写内核缓存数据库中的自定义 JSON 键值（GET/PUT/DELETE /storage/{key}）"
+      >
+        <div className="storage-panel">
+          <div className="storage-toolbar">
+            <div className="field storage-key-field">
+              <span className="field-label">键名</span>
+              <input
+                className="input mono"
+                list="mihomo-storage-keys"
+                value={storageKey}
+                onChange={(event) => setStorageKey(event.target.value)}
+                placeholder="例如 my-config"
+              />
+              <datalist id="mihomo-storage-keys">
+                {storageKeys.map((key) => (
+                  <option key={key} value={key} />
+                ))}
+              </datalist>
+            </div>
+            <div className="storage-actions">
+              <button type="button" className="btn btn-secondary" disabled={busy !== null} onClick={() => void loadStorage()}>
+                {busy === 'storage-get' ? <Spinner size={14} /> : <Database size={14} />}
+                读取
+              </button>
+              <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void saveStorage()}>
+                {busy === 'storage-put' ? <Spinner size={14} /> : <Save size={14} />}
+                保存 JSON
+              </button>
+              <button type="button" className="btn btn-danger-ghost" disabled={busy !== null} onClick={() => void deleteStorage()}>
+                {busy === 'storage-del' ? <Spinner size={14} /> : <Trash2 size={14} />}
+                删除
+              </button>
+            </div>
+          </div>
+          <Field label="JSON 值" hint="必须是合法的 JSON（支持对象、数组、字符串、数字等），内容不超过 1MB">
+            <textarea
+              className="textarea code-textarea"
+              rows={8}
+              value={storageValue}
+              onChange={(event) => setStorageValue(event.target.value)}
+              placeholder={'{\n  "hello": "mihomo"\n}'}
+              spellCheck={false}
+            />
+          </Field>
+          {storageKeys.length > 0 && (
+            <div className="storage-recent">
+              <span className="muted">最近使用：</span>
+              {storageKeys.map((key) => (
+                <button key={key} type="button" className="chip-btn mono" onClick={() => setStorageKey(key)}>
+                  {key}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <FileCode2 size={18} /> 配置文件与维护
+          </span>
+        }
+        subtitle="完整配置重载、YAML 应用与内核维护操作"
+      >
+        <div className="maintenance-list">
+          <div className="maintenance-row maintenance-row-block">
+            <div className="maintenance-row-head">
+              <div>
+                <strong>重新加载配置文件</strong>
+                <p className="muted">调用 PUT /configs 从指定配置文件路径重新解析并应用（等价于发送 SIGHUP）。</p>
+              </div>
+              <button type="button" className="btn btn-secondary" onClick={reloadConfigFile} disabled={busy !== null}>
+                {busy === 'reload' ? <Spinner /> : <RotateCcw size={15} />}
+                重新加载
+              </button>
+            </div>
+            <div className="reload-row">
+              <input
+                className="input mono"
+                value={reloadPath}
+                onChange={(event) => setReloadPath(event.target.value)}
+                placeholder="配置文件绝对路径（留空使用默认路径）"
+              />
+              <label className="check-row">
+                <input type="checkbox" checked={forceReload} onChange={(event) => setForceReload(event.target.checked)} />
+                <span>强制重建监听 (force)</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="maintenance-row maintenance-row-block">
+            <div className="maintenance-row-head">
+              <div>
+                <strong>粘贴并应用 YAML 配置</strong>
+                <p className="muted">直接通过 API 提交一份完整配置文件内容，适合快速切换或临时调试。注意：应用后可能重建监听端口与控制器连接。</p>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowYaml((v) => !v)}>
+                {showYaml ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                {showYaml ? '收起' : '展开编辑'}
+              </button>
+            </div>
+            {showYaml && (
+              <div className="yaml-editor">
+                <textarea
+                  className="textarea code-textarea"
+                  rows={14}
+                  value={yaml}
+                  onChange={(event) => setYaml(event.target.value)}
+                  placeholder="在此粘贴完整的 config.yaml 内容…"
+                  spellCheck={false}
+                />
+                <div className="form-actions">
+                  <button type="button" className="btn btn-primary" onClick={applyYaml} disabled={busy !== null || !yaml.trim()}>
+                    {busy === 'yaml' ? <Spinner /> : <Save size={15} />}
+                    应用 YAML 配置
+                  </button>
+                  <button type="button" className="btn btn-ghost" onClick={() => setYaml('')} disabled={busy !== null}>
+                    清空内容
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="maintenance-row">
+            <div>
+              <strong>更新 Geo 数据库</strong>
+              <p className="muted">重新下载 GeoIP / GeoSite / ASN 数据文件。</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy !== null}
+              onClick={() => void doJob('geo', 'Geo 数据库更新成功', () => api.post('/configs/geo'))}
+            >
+              {busy === 'geo' ? <Spinner /> : <Globe2 size={15} />}
+              更新 Geo
+            </button>
+          </div>
+
+          <div className="maintenance-row">
+            <div>
+              <strong>重启内核进程</strong>
+              <p className="muted">调用 POST /restart 重新启动 mihomo，当前连接会短暂中断。</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-danger-ghost"
+              disabled={busy !== null}
+              onClick={() => setConfirmRestart(true)}
+            >
+              {busy === 'restart' ? <Spinner /> : <Power size={15} />}
+              重启内核
+            </button>
+          </div>
+
+          {config['log-level'] === 'debug' && (
+            <div className="maintenance-row maintenance-row-block">
+              <div className="maintenance-row-head">
+                <div>
+                  <strong>
+                    <span className="title-with-icon">
+                      <Bug size={15} /> 调试接口
+                    </span>
+                  </strong>
+                  <p className="muted">当前日志级别为 debug，内核已挂载 /debug 接口（pprof 性能分析与 GC 触发）。</p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy !== null}
+                  onClick={() => void doJob('gc', '已触发 GC', () => api.put('/debug/gc'))}
+                >
+                  {busy === 'gc' ? <Spinner /> : <RefreshCw size={15} />}
+                  触发 GC
+                </button>
+              </div>
+              <div className="debug-links">
+                <a className="chip-btn" href="/debug/pprof/" target="_blank" rel="noreferrer">
+                  pprof 首页
+                </a>
+                <a className="chip-btn" href="/debug/pprof/goroutine?debug=2" target="_blank" rel="noreferrer">
+                  Goroutine 堆栈
+                </a>
+                <a className="chip-btn" href="/debug/pprof/heap" target="_blank" rel="noreferrer">
+                  Heap Profile
+                </a>
+                <a className="chip-btn" href="/debug/pprof/allocs" target="_blank" rel="noreferrer">
+                  Allocs Profile
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Modal
+        open={confirmRestart}
+        title="重启内核"
+        onClose={() => setConfirmRestart(false)}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmRestart(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-danger" onClick={() => void restartCore()}>
+              确认重启
+            </button>
+          </>
+        }
+      >
+        <p className="modal-text">确定要重启 mihomo 内核吗？所有活动连接都会断开，页面可能需要重新加载。</p>
+      </Modal>
+    </div>
+  );
+}

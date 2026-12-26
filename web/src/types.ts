@@ -1,0 +1,289 @@
+export type Mode = 'rule' | 'global' | 'direct';
+export type LogLevel = 'debug' | 'info' | 'warning' | 'error' | 'silent';
+
+export interface DelayHistory {
+  time: string;
+  delay: number;
+}
+
+export interface ProxyState {
+  alive: boolean;
+  history: DelayHistory[] | null;
+}
+
+export interface Proxy {
+  name: string;
+  type: string;
+  id?: string;
+  alive?: boolean;
+  history?: DelayHistory[];
+  extra?: Record<string, ProxyState>;
+  udp?: boolean;
+  uot?: boolean;
+  xudp?: boolean;
+  tfo?: boolean;
+  mptcp?: boolean;
+  smux?: boolean;
+  interface?: string;
+  routingMark?: number;
+  'routing-mark'?: number;
+  'provider-name'?: string;
+  'dialer-proxy'?: string;
+  now?: string;
+  all?: string[];
+  testUrl?: string;
+  expectedStatus?: string;
+  fixed?: string;
+  hidden?: boolean;
+  icon?: string;
+  emptyFallback?: string;
+  server?: string;
+  port?: number;
+  [key: string]: unknown;
+}
+
+export interface TunConfig {
+  enable: boolean;
+  device: string;
+  stack: string;
+  'dns-mode': string;
+  'dns-hijack': string[] | null;
+  'auto-route': boolean;
+  'auto-detect-interface': boolean;
+  mtu: number;
+  gso: boolean;
+  'gso-max-size': number;
+  'inet4-address'?: string[];
+  'inet6-address'?: string[];
+  'iproute2-table-index'?: number;
+  'iproute2-rule-index'?: number;
+  'auto-redirect'?: boolean;
+  'auto-redirect-input-mark'?: number;
+  'auto-redirect-output-mark'?: number;
+  'auto-redirect-iproute2-fallback-rule-index'?: number;
+  'loopback-address'?: string[];
+  'strict-route'?: boolean;
+  'route-address'?: string[];
+  'route-address-set'?: string[];
+  'route-exclude-address'?: string[];
+  'route-exclude-address-set'?: string[];
+  'include-interface'?: string[];
+  'exclude-interface'?: string[];
+  'include-uid'?: number[];
+  'include-uid-range'?: string[];
+  'exclude-uid'?: number[];
+  'exclude-uid-range'?: string[];
+  'include-android-user'?: number[];
+  'include-package'?: string[];
+  'exclude-package'?: string[];
+  'include-mac-address'?: string[];
+  'exclude-mac-address'?: string[];
+  'endpoint-independent-nat'?: boolean;
+  'udp-timeout'?: number;
+  'icmp-timeout'?: number;
+  'disable-icmp-forwarding'?: boolean;
+  'congestion-controller'?: string;
+  'file-descriptor'?: number;
+  'inet4-route-address'?: string[];
+  'inet6-route-address'?: string[];
+  'inet4-route-exclude-address'?: string[];
+  'inet6-route-exclude-address'?: string[];
+  recvmsgx?: boolean;
+  sendmsgx?: boolean;
+  'processors-per-channel'?: number;
+}
+
+export interface TuicServerConfig {
+  enable: boolean;
+  listen: string;
+  token?: string[] | null;
+  users?: Record<string, string> | null;
+  certificate: string;
+  'private-key': string;
+  'congestion-controller'?: string;
+  'max-idle-time'?: number;
+  'authentication-timeout'?: number;
+  alpn?: string[] | null;
+  'max-udp-relay-packet-size'?: number;
+  cwnd?: number;
+  'bbr-profile'?: string;
+}
+
+export interface GeneralConfig {
+  port: number;
+  'socks-port': number;
+  'redir-port': number;
+  'tproxy-port': number;
+  'mixed-port': number;
+  'ss-config': string;
+  'vmess-config': string;
+  authentication?: string[] | null;
+  'skip-auth-prefixes'?: string[] | null;
+  'lan-allowed-ips'?: string[] | null;
+  'lan-disallowed-ips'?: string[] | null;
+  'allow-lan': boolean;
+  'bind-address': string;
+  'inbound-tfo'?: boolean;
+  'inbound-mptcp'?: boolean;
+  tun: TunConfig;
+  'tuic-server'?: TuicServerConfig;
+  mode: Mode;
+  'unified-delay'?: boolean;
+  'log-level': LogLevel;
+  ipv6: boolean;
+  'interface-name': string;
+  'routing-mark'?: number;
+  'geox-url'?: { geoip: string; mmdb: string; asn: string; geosite: string };
+  'geo-auto-update'?: boolean;
+  'geo-update-interval'?: number;
+  'geodata-mode'?: boolean;
+  'geodata-loader'?: string;
+  'geosite-matcher'?: string;
+  'tcp-concurrent': boolean;
+  'find-process-mode': 'strict' | 'always' | 'off';
+  sniffing: boolean;
+  'global-ua'?: string;
+  'etag-support'?: boolean;
+  'keep-alive-idle'?: number;
+  'keep-alive-interval'?: number;
+  'disable-keep-alive'?: boolean;
+}
+
+export interface RuleExtra {
+  disabled: boolean;
+  hitCount: number;
+  hitAt: string;
+  missCount: number;
+  missAt: string;
+}
+
+export interface RuleItem {
+  index: number;
+  type: string;
+  payload: string;
+  proxy: string;
+  size: number;
+  extra?: RuleExtra;
+}
+
+export interface Metadata {
+  network: 'tcp' | 'udp' | string;
+  type: string;
+  sourceIP: string;
+  destinationIP: string;
+  sourcePort: string | number;
+  destinationPort: string | number;
+  inboundIP: string;
+  inboundPort: string | number;
+  inboundName?: string;
+  inboundUser?: string;
+  host: string;
+  dnsMode?: string;
+  uid?: number;
+  process?: string;
+  processPath?: string;
+  specialProxy?: string;
+  specialRules?: string;
+  remoteDestination?: string;
+  sniffHost?: string;
+  dscp?: number;
+}
+
+export interface TrackerInfo {
+  id: string;
+  metadata: Metadata;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[] | null;
+  providerChains: string[] | null;
+  rule: string;
+  rulePayload: string;
+}
+
+export interface ConnectionsSnapshot {
+  downloadTotal: number;
+  uploadTotal: number;
+  connections: TrackerInfo[] | null;
+  memory: number;
+}
+
+export interface SubscriptionInfo {
+  Upload?: number;
+  Download?: number;
+  Total?: number;
+  Expire?: number;
+  upload?: number;
+  download?: number;
+  total?: number;
+  expire?: number;
+}
+
+export interface ProxyProvider {
+  name: string;
+  type: string;
+  vehicleType: string;
+  proxies: Proxy[] | null;
+  testUrl?: string;
+  expectedStatus?: string;
+  updatedAt?: string;
+  subscriptionInfo?: SubscriptionInfo | null;
+}
+
+export interface RuleProvider {
+  behavior: string;
+  format: string;
+  name: string;
+  ruleCount: number;
+  type: string;
+  vehicleType: string;
+  updatedAt: string;
+  payload?: string[] | null;
+}
+
+export interface TrafficData {
+  up: number;
+  down: number;
+  upTotal: number;
+  downTotal: number;
+}
+
+export interface MemoryData {
+  inuse: number;
+  oslimit: number;
+}
+
+export interface LogEntry {
+  type: string;
+  payload: string;
+  time?: number;
+}
+
+export interface DNSRecord {
+  name: string;
+  type: number;
+  TTL: number;
+  data: string;
+}
+
+export interface DNSResponse {
+  Status: number;
+  Question?: Array<{ Name: string; Qtype: number; Qclass: number }>;
+  TC?: boolean;
+  RD?: boolean;
+  RA?: boolean;
+  AD?: boolean;
+  CD?: boolean;
+  Answer?: DNSRecord[];
+  Authority?: DNSRecord[];
+  Additional?: DNSRecord[];
+}
+
+export interface VersionInfo {
+  meta: boolean;
+  version: string;
+}
+
+export interface GroupDelayResult {
+  [name: string]: number;
+}

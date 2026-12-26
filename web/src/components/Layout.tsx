@@ -1,0 +1,129 @@
+import type { ReactNode } from 'react';
+import {
+  Activity,
+  CloudDownload,
+  Globe2,
+  LayoutDashboard,
+  ListTree,
+  Lock,
+  Moon,
+  RefreshCw,
+  ScrollText,
+  Settings2,
+  Sun,
+  Waypoints,
+  Waves,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { classNames } from '../lib/format';
+
+export type RouteKey = 'overview' | 'proxies' | 'connections' | 'rules' | 'providers' | 'logs' | 'dns' | 'settings';
+
+interface NavItem {
+  key: RouteKey;
+  label: string;
+  icon: typeof LayoutDashboard;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { key: 'overview', label: '概览', icon: LayoutDashboard },
+  { key: 'proxies', label: '代理', icon: Waypoints },
+  { key: 'connections', label: '连接', icon: Activity },
+  { key: 'rules', label: '规则', icon: ListTree },
+  { key: 'providers', label: '订阅', icon: CloudDownload },
+  { key: 'logs', label: '日志', icon: ScrollText },
+  { key: 'dns', label: 'DNS', icon: Globe2 },
+  { key: 'settings', label: '配置', icon: Settings2 },
+];
+
+const PAGE_META: Record<RouteKey, { title: string; subtitle: string }> = {
+  overview: { title: '概览', subtitle: '实时流量、运行状态与快捷控制' },
+  proxies: { title: '代理', subtitle: '切换节点、测试延迟并查看代理组状态' },
+  connections: { title: '连接', subtitle: '实时查看并管理当前所有活动连接' },
+  rules: { title: '规则', subtitle: '查看分流规则命中情况并动态启用或禁用' },
+  providers: { title: '订阅', subtitle: '管理代理提供者与规则集提供者' },
+  logs: { title: '日志', subtitle: '实时查看内核日志输出' },
+  dns: { title: 'DNS', subtitle: '查询 DNS 记录与清理解析缓存' },
+  settings: { title: '配置', subtitle: '修改运行参数、TUN 与配置文件' },
+};
+
+export function Layout({ route, children }: { route: RouteKey; children: ReactNode }) {
+  const { version, theme, toggleTheme, unauthorized } = useApp();
+  const meta = PAGE_META[route];
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">
+            <Waves size={20} />
+          </span>
+          <div className="brand-text">
+            <strong>mihomo</strong>
+            <span>Meta Kernel</span>
+          </div>
+        </div>
+
+        <nav className="nav">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <a key={item.key} href={`#/${item.key}`} className={classNames('nav-item', route === item.key && 'active')}>
+                <Icon size={18} />
+                <span>{item.label}</span>
+              </a>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-foot">
+          <div className="api-state">
+            <span className={classNames('dot', unauthorized ? 'dot-red' : 'dot-green')} />
+            <span>{unauthorized ? '未认证' : 'API 已连接'}</span>
+          </div>
+          <div className="version-line">
+            <span>v{version?.version ?? '—'}</span>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                localStorage.removeItem('mihomo.secret');
+                window.location.reload();
+              }}
+              title="清除密钥并重新连接"
+            >
+              <Lock size={12} />
+              切换密钥
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div className="main">
+        <header className="topbar">
+          <div className="topbar-title">
+            <div className="mobile-brand">
+              <span className="brand-mark brand-mark-sm">
+                <Waves size={16} />
+              </span>
+            </div>
+            <div>
+              <h1>{meta.title}</h1>
+              <p>{meta.subtitle}</p>
+            </div>
+          </div>
+          <div className="topbar-actions">
+            <button type="button" className="icon-btn" onClick={() => window.location.reload()} title="刷新页面">
+              <RefreshCw size={17} />
+            </button>
+            <button type="button" className="icon-btn" onClick={toggleTheme} title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}>
+              {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+          </div>
+        </header>
+
+        <main className="content">{children}</main>
+      </div>
+    </div>
+  );
+}

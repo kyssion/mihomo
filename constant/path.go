@@ -48,7 +48,7 @@ var Path = func() *path {
 		safePaths = append(safePaths, safePath)
 	}
 
-	return &path{homeDir: homeDir, configFile: "config.yaml", allowUnsafePath: allowUnsafePath, safePaths: safePaths}
+	return &path{homeDir: homeDir, configFile: "clash-config.yaml", allowUnsafePath: allowUnsafePath, safePaths: safePaths}
 }()
 
 type path struct {

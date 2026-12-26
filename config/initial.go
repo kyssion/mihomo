@@ -17,7 +17,7 @@ func Init(dir string) error {
 		}
 	}
 
-	// initial config.yaml
+	// initial clash-config.yaml
 	if _, err := os.Stat(C.Path.Config()); os.IsNotExist(err) {
 		log.Infoln("Can't find config, create a initial config file")
 		f, err := os.OpenFile(C.Path.Config(), os.O_CREATE|os.O_WRONLY, 0o644)

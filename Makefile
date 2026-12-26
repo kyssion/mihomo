@@ -16,6 +16,11 @@ GOBUILD=CGO_ENABLED=0 go build -tags with_gvisor -trimpath -ldflags '-X "github.
 		-X "github.com/metacubex/mihomo/constant.BuildTime=$(BUILDTIME)" \
 		-w -s -buildid='
 
+.PHONY: all darwin-all docker build web all-arch releases vet lint clean
+
+$(BINDIR):
+	@mkdir -p $(BINDIR)
+
 PLATFORM_LIST = \
 	darwin-386 \
 	darwin-amd64-compatible \
@@ -57,6 +62,12 @@ WINDOWS_ARCH_LIST = \
 	windows-arm64 \
     windows-arm32v7
 
+$(PLATFORM_LIST) $(WINDOWS_ARCH_LIST): web | $(BINDIR)
+
+build: web | $(BINDIR)
+	$(GOBUILD) -o $(BINDIR)/$(NAME) .
+	@echo "Built $(BINDIR)/$(NAME) with embedded web UI"
+
 all:linux-amd64-v3 linux-arm64\
 	darwin-amd64-v3 darwin-arm64\
  	windows-amd64-v3 windows-arm64\
@@ -64,7 +75,7 @@ all:linux-amd64-v3 linux-arm64\
 
 darwin-all: darwin-amd64-v3 darwin-arm64
 
-docker:
+docker: web | $(BINDIR)
 	GOAMD64=v1 $(GOBUILD) -o $(BINDIR)/$(NAME)-$@
 
 darwin-386:
@@ -199,8 +210,11 @@ lint:
 	golangci-lint run ./...
 
 clean:
-	rm $(BINDIR)/*
+	rm -rf $(BINDIR)
 
 CLANG ?= clang-14
 CFLAGS := -O2 -g -Wall -Werror $(CFLAGS)
 
+
+web:
+	cd web && pnpm install --frozen-lockfile && pnpm build

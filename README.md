@@ -32,7 +32,15 @@
 
 ## Dashboard
 
-A web dashboard with first-class support for this project has been created; it can be checked out at [metacubexd](https://github.com/MetaCubeX/metacubexd).
+Mihomo now ships with a built-in web console (React + Vite) embedded into the binary. Once the external controller is configured, open:
+
+```text
+http://<external-controller>/ui/
+```
+
+It provides an overview with real-time traffic/memory charts, proxy group switching and delay tests, live connections, rule management, provider management, logs, DNS query, and runtime/TUN settings. The source lives in [`web/`](web/) and its production build is embedded from [`hub/route/webui/dist`](hub/route/webui/dist).
+
+Setting `external-ui` still overrides the embedded console with your own static files. The community [metacubexd](https://github.com/MetaCubeX/metacubexd) dashboard also remains fully compatible.
 
 ## Configration example
 
@@ -45,15 +53,19 @@ Documentation can be found in [mihomo Docs](https://wiki.metacubex.one/).
 ## For development
 
 Requirements:
-[Go 1.20 or newer](https://go.dev/dl/)
+- [Go 1.20 or newer](https://go.dev/dl/)
+- [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/) (only needed to rebuild the embedded web console)
 
-Build mihomo:
+Build a single self-contained binary with the web console bundled in:
 
 ```shell
 git clone https://github.com/MetaCubeX/mihomo.git
 cd mihomo && go mod download
-go build
+make build   # automatically runs pnpm install + pnpm build, then embeds the UI into bin/mihomo
+./bin/mihomo -d ./config-dir -f ./clash-config.yaml
 ```
+
+The build embeds the web frontend from `hub/route/webui/dist` using `go:embed`, so the resulting binary serves both the API and the console at `http://<external-controller>/ui/` without any extra files at runtime. Prebuilt assets are kept in the repository, so a plain `go build` also includes the console; after changing files under `web/`, run `make web` (or `make build`) to refresh them.
 
 Set go proxy if a connection to GitHub is not possible:
 
@@ -61,7 +73,7 @@ Set go proxy if a connection to GitHub is not possible:
 go env -w GOPROXY=https://goproxy.io,direct
 ```
 
-Build with gvisor tun stack:
+Build with gvisor tun stack (already enabled by `make build`; for raw go build):
 
 ```shell
 go build -tags with_gvisor

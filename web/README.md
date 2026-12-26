@@ -1,0 +1,65 @@
+# mihomo 内置 Web 控制台
+
+一个集成在 mihomo 内核中的完整 Web 管理面板，使用 React + TypeScript + Vite 构建，生产产物通过 `go:embed` 嵌入二进制。
+
+## 功能
+
+- **概览**：实时上下行速率曲线（最近 60 秒）、累计流量、活跃连接数、内存占用、代理模式快捷切换、常用开关、监听端口与维护操作
+- **代理**：代理组节点选择与切换、单节点/整组延迟测试、固定节点管理、节点搜索与全部节点列表
+- **连接**：WebSocket 实时连接列表、按主机/IP/规则/进程/代理链搜索、TCP/UDP 过滤、排序、连接详情（完整 metadata）、单条连接关闭与全部关闭
+- **规则**：规则列表、命中/未命中统计、按类型/状态筛选、动态启用/禁用
+- **订阅**：代理 Provider 与规则 Provider 管理、更新、健康检查、节点展开与测速、订阅流量进度
+- **日志**：实时日志流、级别过滤、关键词搜索、暂停/清空与自动滚动
+- **DNS**：通过内核 DNS 解析器查询 A/AAAA/CNAME/MX/TXT 等记录，清空 DNS 与 Fake-IP 缓存
+- **配置**：基本运行参数、内嵌 SS/VMess、局域网访问控制、TUN 模式完整配置（协议栈、路由、DNS、过滤等）、TUIC 服务端、持久化 Storage 管理、指定路径重载、粘贴 YAML 应用、更新 Geo、重启内核与调试接口（pprof / GC）
+
+支持深色/浅色主题、移动端自适应布局、API secret 登录与自动重连。
+
+## 访问
+
+启动 mihomo 并配置 `external-controller`（以及可选的 `secret`）后，访问：
+
+```text
+http://<external-controller>/ui/
+```
+
+- 未配置 `external-ui` 时默认使用内置页面
+- 配置 `external-ui` 后会覆盖为指定的外部静态目录
+- 如果配置了 `secret`，打开页面后输入相同的 secret 即可
+
+## 开发
+
+```bash
+cd web
+pnpm install
+pnpm dev
+```
+
+开发服务器运行在 `http://localhost:5173/ui/`，并将 API 请求代理到 `http://127.0.0.1:9090`。可通过环境变量调整目标：
+
+```bash
+MIHOMO_API_TARGET=http://127.0.0.1:19093 pnpm dev
+```
+
+## 构建
+
+推荐在项目根目录直接执行：
+
+```bash
+make build
+```
+
+该命令会自动完成 `pnpm install --frozen-lockfile`、`pnpm build`，再把前端产物和 Go 内核一起编译成单个自包含二进制 `bin/mihomo`，运行时不需要额外携带前端文件：
+
+```bash
+./bin/mihomo -d <配置目录> -f <配置文件>
+```
+
+也可以单独构建前端：
+
+```bash
+cd web
+pnpm build
+```
+
+构建产物输出到 `hub/route/webui/dist`，由 `hub/route/webui/embed.go` 通过 `go:embed` 嵌入 Go 二进制；随后执行 `go build` 或 `make build` 即可包含最新前端。也可以使用 `go generate ./hub/route/webui` 只刷新嵌入产物。

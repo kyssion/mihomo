@@ -26,3 +26,9 @@ test/config/cache*
 /output
 .vscode/
 .fleet/
+# web frontend
+node_modules/
+web/.vite/
+*.tsbuildinfo
+config.yaml
+clash-config.yaml
