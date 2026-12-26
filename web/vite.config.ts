@@ -6,6 +6,8 @@ const target = process.env.MIHOMO_API_TARGET || 'http://127.0.0.1:9090';
 const apiPaths = [
   '/version',
   '/configs',
+  '/service',
+  '/config-sources',
   '/proxies',
   '/group',
   '/rules',

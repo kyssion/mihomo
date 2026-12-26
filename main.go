@@ -24,6 +24,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/constant/features"
 	"github.com/metacubex/mihomo/hub"
+	"github.com/metacubex/mihomo/hub/configmanager"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/rules/provider"
@@ -152,6 +153,8 @@ func main() {
 		age.SetGlobalSecretKeys(ageSecretKey)
 	}
 
+	explicitConfig := false
+	var explicitPath string
 	if configString != "" {
 		var err error
 		configBytes, err = base64.StdEncoding.DecodeString(configString)
@@ -159,6 +162,7 @@ func main() {
 			log.Fatalln("Initial configuration error: %s", err.Error())
 			return
 		}
+		explicitConfig = true
 	} else if configFile == "-" {
 		var err error
 		configBytes, err = io.ReadAll(os.Stdin)
@@ -166,12 +170,15 @@ func main() {
 			log.Fatalln("Initial configuration error: %s", err.Error())
 			return
 		}
+		explicitConfig = true
 	} else {
 		if configFile != "" {
+			explicitConfig = true
 			if !filepath.IsAbs(configFile) {
 				currentDir, _ := os.Getwd()
 				configFile = filepath.Join(currentDir, configFile)
 			}
+			explicitPath = configFile
 		} else {
 			configFile = filepath.Join(C.Path.HomeDir(), C.Path.Config())
 		}
@@ -182,19 +189,37 @@ func main() {
 		}
 	}
 
+	defaultLocalPath := C.Path.Config()
+	if !filepath.IsAbs(defaultLocalPath) {
+		defaultLocalPath = filepath.Join(C.Path.HomeDir(), defaultLocalPath)
+	}
+	manager, err := configmanager.New(configmanager.Options{
+		HomeDir:          C.Path.HomeDir(),
+		ServicePath:      filepath.Join(C.Path.HomeDir(), configmanager.ServiceFileName),
+		DefaultLocalPath: defaultLocalPath,
+		Explicit:         explicitConfig,
+		ExplicitBytes:    configBytes,
+		ExplicitPath:     explicitPath,
+	})
+	if err != nil {
+		log.Fatalln("Initial service configuration error: %s", err.Error())
+		return
+	}
+	configmanager.SetCurrent(manager)
+	defer manager.Stop()
+
+	resolvedConfigBytes, err := manager.ResolveActive()
+	if err != nil {
+		log.Fatalln("Initial configuration error: %s", err.Error())
+		return
+	}
+	serviceConfig := manager.Service()
+
 	if testConfig {
-		if len(configBytes) != 0 {
-			if _, err := executor.ParseWithBytes(configBytes); err != nil {
-				log.Errorln(err.Error())
-				fmt.Println("configuration test failed")
-				os.Exit(1)
-			}
-		} else {
-			if _, err := executor.Parse(); err != nil {
-				log.Errorln(err.Error())
-				fmt.Printf("configuration file %s test failed\n", C.Path.Config())
-				os.Exit(1)
-			}
+		if _, err := executor.ParseWithBytesAndService(resolvedConfigBytes, serviceConfig); err != nil {
+			log.Errorln(err.Error())
+			fmt.Println("configuration test failed")
+			os.Exit(1)
 		}
 		fmt.Printf("configuration file %s test is successful\n", C.Path.Config())
 		return
@@ -223,9 +248,14 @@ func main() {
 		options = append(options, hub.WithSecret(secret))
 	}
 
-	if err := hub.Parse(configBytes, options...); err != nil {
+	manager.SetApplier(func(clashBytes []byte, svc *config.ServiceConfig) error {
+		return hub.ApplyRuntimeWithService(clashBytes, svc, options...)
+	})
+
+	if err := hub.ParseWithService(resolvedConfigBytes, serviceConfig, options...); err != nil {
 		log.Fatalln("Parse config error: %s", err.Error())
 	}
+	manager.StartAutoRefresh()
 
 	if updater.GeoAutoUpdate() {
 		updater.RegisterGeoUpdater()
@@ -255,7 +285,12 @@ func main() {
 		case <-termSign:
 			return
 		case <-hupSign:
-			if err := hub.Parse(configBytes, options...); err != nil {
+			svc, data, reloadErr := manager.Reload()
+			if reloadErr != nil {
+				log.Errorln("Reload config error: %s", reloadErr.Error())
+				continue
+			}
+			if err := hub.ParseWithService(data, svc, options...); err != nil {
 				log.Errorln("Parse config error: %s", err.Error())
 			}
 		}

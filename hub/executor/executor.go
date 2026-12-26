@@ -80,6 +80,11 @@ func ParseWithBytes(buf []byte) (*config.Config, error) {
 	return config.Parse(buf)
 }
 
+// ParseWithBytesAndService config with buffer and local-owned service config.
+func ParseWithBytesAndService(buf []byte, svc *config.ServiceConfig) (*config.Config, error) {
+	return config.ParseWithService(buf, svc)
+}
+
 // ApplyConfig dispatch configure to all parts without ExternalController
 func ApplyConfig(cfg *config.Config, force bool) {
 	mux.Lock()

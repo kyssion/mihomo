@@ -1,0 +1,195 @@
+package configmanager
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
+)
+
+const localYAML = `mixed-port: 0
+mode: rule
+external-controller: 127.0.0.1:19090
+secret: local-secret
+`
+
+func TestManagerLocalAndRemoteSources(t *testing.T) {
+	oldHome := C.Path.HomeDir()
+	home := t.TempDir()
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(oldHome)
+
+	localPath := filepath.Join(home, "clash-config.yaml")
+	if err := os.WriteFile(localPath, []byte(localYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := New(Options{
+		HomeDir:          home,
+		DefaultLocalPath: localPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer m.Stop()
+	C.SetHomeDir(home)
+
+	servicePath := filepath.Join(home, "service.yaml")
+	if _, err := os.Stat(servicePath); err != nil {
+		t.Fatalf("expected service.yaml to be created: %v", err)
+	}
+	svc := m.Service()
+	if svc.ExternalController != "127.0.0.1:19090" || svc.Secret != "local-secret" || svc.ActiveConfigSource != "local" {
+		t.Fatalf("unexpected extracted service config: %+v", svc)
+	}
+	data, err := m.ResolveActive()
+	if err != nil || string(data) != localYAML {
+		t.Fatalf("ResolveActive local: %v %q", err, data)
+	}
+	if m.CurrentSource() != "local" {
+		t.Fatalf("expected current source local, got %q", m.CurrentSource())
+	}
+
+	var mu sync.Mutex
+	var applied []byte
+	m.SetApplier(func(clashBytes []byte, svc *config.ServiceConfig) error {
+		mu.Lock()
+		applied = append([]byte(nil), clashBytes...)
+		mu.Unlock()
+		return nil
+	})
+
+	remoteBody := "mixed-port: 0\nmode: global\nexternal-controller: 127.0.0.1:19999\nsecret: evil\n"
+	var remoteContentMu sync.Mutex
+	remoteContent := remoteBody
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remoteContentMu.Lock()
+		defer remoteContentMu.Unlock()
+		_, _ = w.Write([]byte(remoteContent))
+	}))
+	defer server.Close()
+	remoteURL := server.URL + "/sub?token=super-secret-token"
+
+	if err := m.UpdateSource(config.ConfigSource{
+		Name: "remote-test",
+		Type: config.ConfigSourceRemote,
+		URL:  remoteURL,
+	}); err != nil {
+		t.Fatalf("UpdateSource: %v", err)
+	}
+	if err := m.ActivateSource(context.Background(), "remote-test"); err != nil {
+		t.Fatalf("ActivateSource remote: %v", err)
+	}
+	mu.Lock()
+	gotApplied := string(applied)
+	mu.Unlock()
+	if gotApplied != remoteBody {
+		t.Fatalf("expected remote config applied, got %q", gotApplied)
+	}
+	if m.CurrentSource() != "remote-test" {
+		t.Fatalf("expected current remote-test, got %q", m.CurrentSource())
+	}
+	if _, err := os.Stat(filepath.Join(home, "config-sources")); err != nil {
+		t.Fatalf("expected config source cache dir: %v", err)
+	}
+	loaded, err := config.LoadServiceConfig(servicePath)
+	if err != nil {
+		t.Fatalf("reload service config: %v", err)
+	}
+	if loaded.ActiveConfigSource != "remote-test" || loaded.ExternalController != "127.0.0.1:19090" || loaded.Secret != "local-secret" {
+		t.Fatalf("service config changed unexpectedly: %+v", loaded)
+	}
+
+	// refresh applies updated remote content
+	remoteContentMu.Lock()
+	remoteContent = "mixed-port: 0\nmode: direct\n"
+	remoteContentMu.Unlock()
+	if err := m.RefreshSource(context.Background(), "remote-test"); err != nil {
+		t.Fatalf("RefreshSource: %v", err)
+	}
+	mu.Lock()
+	gotApplied = string(applied)
+	mu.Unlock()
+	if gotApplied != "mixed-port: 0\nmode: direct\n" {
+		t.Fatalf("expected refreshed remote config, got %q", gotApplied)
+	}
+
+	// fetch failure: manual refresh errors without masking token, status records error
+	server.Close()
+	err = m.RefreshSource(context.Background(), "remote-test")
+	if err == nil {
+		t.Fatal("expected refresh error after server closed")
+	}
+	if strings.Contains(err.Error(), "super-secret-token") {
+		t.Fatalf("error leaked URL token: %v", err)
+	}
+	statuses := m.SourcesStatus()
+	var remoteStatus *SourceStatus
+	for i := range statuses {
+		if statuses[i].Name == "remote-test" {
+			remoteStatus = &statuses[i]
+		}
+	}
+	if remoteStatus == nil || remoteStatus.LastError == "" || strings.Contains(remoteStatus.LastError, "super-secret-token") {
+		t.Fatalf("unexpected remote status after failure: %+v", remoteStatus)
+	}
+
+	// startup resolution with server down falls back to cached snapshot
+	cached, err := m.ResolveActive()
+	if err != nil {
+		t.Fatalf("ResolveActive fallback: %v", err)
+	}
+	if string(cached) != "mixed-port: 0\nmode: direct\n" {
+		t.Fatalf("expected cached remote snapshot, got %q", cached)
+	}
+
+	// switch back to local, then delete inactive remote source
+	if err := m.ActivateSource(context.Background(), "local"); err != nil {
+		t.Fatalf("ActivateSource local: %v", err)
+	}
+	mu.Lock()
+	gotApplied = string(applied)
+	mu.Unlock()
+	if gotApplied != localYAML || m.CurrentSource() != "local" {
+		t.Fatalf("expected local applied after switching back, got %q / %q", gotApplied, m.CurrentSource())
+	}
+	if err := m.DeleteSource("remote-test"); err != nil {
+		t.Fatalf("DeleteSource: %v", err)
+	}
+	if _, ok := m.Service().FindSource("remote-test"); ok {
+		t.Fatal("expected remote source to be deleted")
+	}
+}
+
+func TestManagerExplicitModeAndError(t *testing.T) {
+	oldHome := C.Path.HomeDir()
+	home := t.TempDir()
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(oldHome)
+
+	explicitBytes := []byte("mode: direct\nsecret: cli-secret\n")
+	m, err := New(Options{
+		HomeDir:          home,
+		DefaultLocalPath: filepath.Join(home, "clash-config.yaml"),
+		Explicit:         true,
+		ExplicitBytes:    explicitBytes,
+	})
+	if err != nil {
+		t.Fatalf("New explicit: %v", err)
+	}
+	defer m.Stop()
+	data, err := m.ResolveActive()
+	if err != nil || string(data) != string(explicitBytes) {
+		t.Fatalf("expected explicit bytes, got %q err=%v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "service.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("explicit mode should not create service.yaml, got %v", err)
+	}
+}

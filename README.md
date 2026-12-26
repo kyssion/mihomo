@@ -42,6 +42,27 @@ It provides an overview with real-time traffic/memory charts, proxy group switch
 
 Setting `external-ui` still overrides the embedded console with your own static files. The community [metacubexd](https://github.com/MetaCubeX/metacubexd) dashboard also remains fully compatible.
 
+## Configuration sources and local service config
+
+Configuration is split into two layers:
+
+- **Local service config** — `<home>/service.yaml` (created automatically from your local Clash config on first start). It owns the control plane and frontend hosting settings: `external-controller*`, `secret`, `external-ui*`, `external-doh-server`, `tls`, optional local overrides for host-level fields (such as `tun`, `iptables`, `listeners`, inbound ports), plus the list of config sources and the active source.
+- **Clash YAML config** — the proxy data-plane config (`proxies`, `proxy-groups`, `proxy-providers`, `rules`, `rule-providers`, `hosts`, `dns`, `sniffer`, etc.). It can be loaded from a local file or from a complete remote Clash subscription URL.
+
+Remote config sources are fetched by the kernel, cached under `<home>/config-sources/` with owner-only permissions, and can auto-refresh on an interval. On fetch failure the cached snapshot is used, then the local config as a final fallback. Service-owned fields in a remote YAML (`external-controller`, `secret`, `external-ui`, `tls`, etc.) are always ignored and replaced by the local service config, so a remote subscription can never change where the API or web console is served. `proxy-providers` / `rule-providers` inside the Clash YAML continue to work as before.
+
+When `-f` / `-config` / stdin is explicitly provided, it overrides the active config source for that run and auto refresh is paused. Manage config sources through the built-in **配置源** page or the API:
+
+```text
+GET  /service
+PUT  /service
+GET  /config-sources
+PUT  /config-sources/{name}
+DELETE /config-sources/{name}
+POST /config-sources/{name}/activate
+POST /config-sources/{name}/refresh
+```
+
 ## Configration example
 
 Configuration example is located at [/docs/config.yaml](https://github.com/MetaCubeX/mihomo/blob/Alpha/docs/config.yaml).

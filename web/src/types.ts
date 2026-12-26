@@ -284,6 +284,63 @@ export interface VersionInfo {
   version: string;
 }
 
+export interface ConfigSource {
+  name: string;
+  type: 'local' | 'remote' | string;
+  path?: string;
+  url?: string;
+  interval?: number;
+  timeout?: number;
+  'size-limit'?: number;
+  proxy?: string;
+  header?: Record<string, string>;
+}
+
+export interface SourceStatus extends ConfigSource {
+  active: boolean;
+  updatedAt?: string;
+  checkedAt?: string;
+  fromCache?: boolean;
+  lastError?: string;
+  size?: number;
+  'subscription-user-info'?: string;
+}
+
+export interface ServiceConfigInfo {
+  'external-controller': string;
+  'external-controller-tls'?: string;
+  'external-controller-unix'?: string;
+  'external-controller-pipe'?: string;
+  'external-controller-routing-mark'?: number;
+  'external-controller-cors'?: { 'allow-origins': string[] | null; 'allow-private-network': boolean };
+  'external-ui': string;
+  'external-ui-url': string;
+  'external-ui-name': string;
+  'external-doh-server': string;
+  secret: string;
+  'config-sources'?: ConfigSource[];
+  'active-config-source'?: string;
+}
+
+export interface ServiceResponse {
+  service: ServiceConfigInfo;
+  active: string;
+  current: string;
+  explicit: boolean;
+  'home-dir': string;
+  'service-path': string;
+  'default-local': string;
+  sources: SourceStatus[] | null;
+  'restart-required': boolean;
+}
+
+export interface ConfigSourcesResponse {
+  active: string;
+  current: string;
+  explicit: boolean;
+  sources: SourceStatus[] | null;
+}
+
 export interface GroupDelayResult {
   [name: string]: number;
 }

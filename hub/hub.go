@@ -102,3 +102,33 @@ func Parse(configBytes []byte, options ...Option) error {
 	ApplyConfig(cfg)
 	return nil
 }
+
+// ParseWithService parses Clash YAML bytes with the local service config
+// overlaid, applies CLI overrides and dispatches the full config, including the
+// external controller.
+func ParseWithService(configBytes []byte, svc *config.ServiceConfig, options ...Option) error {
+	cfg, err := executor.ParseWithBytesAndService(configBytes, svc)
+	if err != nil {
+		return err
+	}
+	for _, option := range options {
+		option(cfg)
+	}
+	ApplyConfig(cfg)
+	return nil
+}
+
+// ApplyRuntimeWithService parses and applies a Clash YAML config without
+// recreating the external controller HTTP server. Used when refreshing a
+// config source at runtime.
+func ApplyRuntimeWithService(configBytes []byte, svc *config.ServiceConfig, options ...Option) error {
+	cfg, err := executor.ParseWithBytesAndService(configBytes, svc)
+	if err != nil {
+		return err
+	}
+	for _, option := range options {
+		option(cfg)
+	}
+	executor.ApplyConfig(cfg, true)
+	return nil
+}

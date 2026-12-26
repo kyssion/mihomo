@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import {
   Activity,
   CloudDownload,
+  Database,
   Globe2,
   LayoutDashboard,
   ListTree,
@@ -17,7 +18,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { classNames } from '../lib/format';
 
-export type RouteKey = 'overview' | 'proxies' | 'connections' | 'rules' | 'providers' | 'logs' | 'dns' | 'settings';
+export type RouteKey = 'overview' | 'proxies' | 'connections' | 'rules' | 'providers' | 'sources' | 'logs' | 'dns' | 'settings';
 
 interface NavItem {
   key: RouteKey;
@@ -31,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'connections', label: '连接', icon: Activity },
   { key: 'rules', label: '规则', icon: ListTree },
   { key: 'providers', label: '订阅', icon: CloudDownload },
+  { key: 'sources', label: '配置源', icon: Database },
   { key: 'logs', label: '日志', icon: ScrollText },
   { key: 'dns', label: 'DNS', icon: Globe2 },
   { key: 'settings', label: '配置', icon: Settings2 },
@@ -42,6 +44,7 @@ const PAGE_META: Record<RouteKey, { title: string; subtitle: string }> = {
   connections: { title: '连接', subtitle: '实时查看并管理当前所有活动连接' },
   rules: { title: '规则', subtitle: '查看分流规则命中情况并动态启用或禁用' },
   providers: { title: '订阅', subtitle: '管理代理提供者与规则集提供者' },
+  sources: { title: '配置源', subtitle: '管理本地/远程 Clash 配置源与本地服务配置' },
   logs: { title: '日志', subtitle: '实时查看内核日志输出' },
   dns: { title: 'DNS', subtitle: '查询 DNS 记录与清理解析缓存' },
   settings: { title: '配置', subtitle: '修改运行参数、TUN 与配置文件' },
