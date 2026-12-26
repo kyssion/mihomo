@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/common/yaml"
+	"github.com/metacubex/mihomo/component/process"
 	C "github.com/metacubex/mihomo/constant"
+	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/log"
+	T "github.com/metacubex/mihomo/tunnel"
 )
 
 const (
@@ -53,6 +57,20 @@ type ServiceConfig struct {
 	ExternalDohServer             string  `yaml:"external-doh-server" json:"external-doh-server"`
 	Secret                        string  `yaml:"secret" json:"secret"`
 	TLS                           RawTLS  `yaml:"tls" json:"tls"`
+
+	// ProxyEnabled controls whether proxy data-plane listeners start at boot.
+	// It defaults to false; toggling proxy from the console persists here.
+	ProxyEnabled bool `yaml:"proxy-enabled" json:"proxy-enabled"`
+
+	// Local client-owned general/runtime settings. When omitted (nil), the
+	// value from the active Clash YAML is used.
+	Mode            *T.TunnelMode            `yaml:"mode,omitempty" json:"mode,omitempty"`
+	LogLevel        *log.LogLevel            `yaml:"log-level,omitempty" json:"log-level,omitempty"`
+	IPv6            *bool                    `yaml:"ipv6,omitempty" json:"ipv6,omitempty"`
+	SnifferEnabled  *bool                    `yaml:"sniffer-enabled,omitempty" json:"sniffer-enabled,omitempty"`
+	TCPConcurrent   *bool                    `yaml:"tcp-concurrent,omitempty" json:"tcp-concurrent,omitempty"`
+	FindProcessMode *process.FindProcessMode `yaml:"find-process-mode,omitempty" json:"find-process-mode,omitempty"`
+	Interface       *string                  `yaml:"interface-name,omitempty" json:"interface-name,omitempty"`
 
 	// Optional local overrides for host-level / inbound settings.
 	// When omitted (nil), the value from the active Clash YAML is used.
@@ -176,6 +194,59 @@ func ResolveSourcePath(homeDir, path string) string {
 	return filepath.Join(homeDir, path)
 }
 
+func setServiceField[T any](dst **T, value T, onlyMissing bool) bool {
+	if onlyMissing && *dst != nil {
+		return false
+	}
+	v := value
+	*dst = &v
+	return true
+}
+
+// PopulateLocalCapabilities copies local client-owned data-plane settings from
+// a parsed Clash config into the service config so they persist in service.yaml
+// and override values from any other (including remote) Clash YAML.
+func (svc *ServiceConfig) PopulateLocalCapabilities(raw *RawConfig, onlyMissing bool) bool {
+	if svc == nil || raw == nil {
+		return false
+	}
+	changed := false
+	changed = setServiceField(&svc.Mode, raw.Mode, onlyMissing) || changed
+	changed = setServiceField(&svc.LogLevel, raw.LogLevel, onlyMissing) || changed
+	changed = setServiceField(&svc.IPv6, raw.IPv6, onlyMissing) || changed
+	changed = setServiceField(&svc.SnifferEnabled, raw.Sniffer.Enable, onlyMissing) || changed
+	changed = setServiceField(&svc.TCPConcurrent, raw.TCPConcurrent, onlyMissing) || changed
+	changed = setServiceField(&svc.FindProcessMode, raw.FindProcessMode, onlyMissing) || changed
+	changed = setServiceField(&svc.Interface, raw.Interface, onlyMissing) || changed
+
+	changed = setServiceField(&svc.Port, raw.Port, onlyMissing) || changed
+	changed = setServiceField(&svc.SocksPort, raw.SocksPort, onlyMissing) || changed
+	changed = setServiceField(&svc.RedirPort, raw.RedirPort, onlyMissing) || changed
+	changed = setServiceField(&svc.TProxyPort, raw.TProxyPort, onlyMissing) || changed
+	changed = setServiceField(&svc.MixedPort, raw.MixedPort, onlyMissing) || changed
+	changed = setServiceField(&svc.ShadowSocksConfig, raw.ShadowSocksConfig, onlyMissing) || changed
+	changed = setServiceField(&svc.VmessConfig, raw.VmessConfig, onlyMissing) || changed
+	changed = setServiceField(&svc.InboundTfo, raw.InboundTfo, onlyMissing) || changed
+	changed = setServiceField(&svc.InboundMPTCP, raw.InboundMPTCP, onlyMissing) || changed
+	changed = setServiceField(&svc.Authentication, raw.Authentication, onlyMissing) || changed
+	changed = setServiceField(&svc.SkipAuthPrefixes, raw.SkipAuthPrefixes, onlyMissing) || changed
+	changed = setServiceField(&svc.LanAllowedIPs, raw.LanAllowedIPs, onlyMissing) || changed
+	changed = setServiceField(&svc.LanDisAllowedIPs, raw.LanDisAllowedIPs, onlyMissing) || changed
+	changed = setServiceField(&svc.AllowLan, raw.AllowLan, onlyMissing) || changed
+	changed = setServiceField(&svc.BindAddress, raw.BindAddress, onlyMissing) || changed
+
+	changed = setServiceField(&svc.Tun, raw.Tun, onlyMissing) || changed
+	changed = setServiceField(&svc.TuicServer, raw.TuicServer, onlyMissing) || changed
+	changed = setServiceField(&svc.IPTables, raw.IPTables, onlyMissing) || changed
+	changed = setServiceField(&svc.Listeners, raw.Listeners, onlyMissing) || changed
+	changed = setServiceField(&svc.Profile, raw.Profile, onlyMissing) || changed
+	changed = setServiceField(&svc.GeoXUrl, raw.GeoXUrl, onlyMissing) || changed
+	changed = setServiceField(&svc.Experimental, raw.Experimental, onlyMissing) || changed
+	changed = setServiceField(&svc.NTP, raw.NTP, onlyMissing) || changed
+	changed = setServiceField(&svc.ClashForAndroid, raw.ClashForAndroid, onlyMissing) || changed
+	return changed
+}
+
 // ExtractServiceConfig derives a service config from a local Clash config.
 func ExtractServiceConfig(raw *RawConfig, homeDir, localPath string) *ServiceConfig {
 	svc := DefaultServiceConfig()
@@ -192,6 +263,7 @@ func ExtractServiceConfig(raw *RawConfig, homeDir, localPath string) *ServiceCon
 		svc.ExternalDohServer = raw.ExternalDohServer
 		svc.Secret = raw.Secret
 		svc.TLS = raw.TLS
+		svc.PopulateLocalCapabilities(raw, false)
 	}
 	if localPath != "" {
 		localPath = PortablePath(homeDir, localPath)
@@ -222,6 +294,28 @@ func (svc *ServiceConfig) ApplyToRaw(raw *RawConfig) {
 	raw.ExternalDohServer = svc.ExternalDohServer
 	raw.Secret = svc.Secret
 	raw.TLS = svc.TLS
+
+	if svc.Mode != nil {
+		raw.Mode = *svc.Mode
+	}
+	if svc.LogLevel != nil {
+		raw.LogLevel = *svc.LogLevel
+	}
+	if svc.IPv6 != nil {
+		raw.IPv6 = *svc.IPv6
+	}
+	if svc.SnifferEnabled != nil {
+		raw.Sniffer.Enable = *svc.SnifferEnabled
+	}
+	if svc.TCPConcurrent != nil {
+		raw.TCPConcurrent = *svc.TCPConcurrent
+	}
+	if svc.FindProcessMode != nil {
+		raw.FindProcessMode = *svc.FindProcessMode
+	}
+	if svc.Interface != nil {
+		raw.Interface = *svc.Interface
+	}
 
 	if svc.Tun != nil {
 		raw.Tun = *svc.Tun
@@ -294,6 +388,89 @@ func (svc *ServiceConfig) ApplyToRaw(raw *RawConfig) {
 	}
 	if svc.ClashForAndroid != nil {
 		raw.ClashForAndroid = *svc.ClashForAndroid
+	}
+}
+
+// RawTunFromEffective converts an effective (parsed) TUN config into the raw
+// form persisted in service.yaml.
+func RawTunFromEffective(t LC.Tun) *RawTun {
+	return &RawTun{
+		Enable:                                t.Enable,
+		Device:                                t.Device,
+		Stack:                                 t.Stack,
+		DNSMode:                               t.DNSMode,
+		DNSHijack:                             t.DNSHijack,
+		AutoRoute:                             t.AutoRoute,
+		AutoDetectInterface:                   t.AutoDetectInterface,
+		MTU:                                   t.MTU,
+		GSO:                                   t.GSO,
+		GSOMaxSize:                            t.GSOMaxSize,
+		Inet6Address:                          t.Inet6Address,
+		IPRoute2TableIndex:                    t.IPRoute2TableIndex,
+		IPRoute2RuleIndex:                     t.IPRoute2RuleIndex,
+		AutoRedirect:                          t.AutoRedirect,
+		AutoRedirectInputMark:                 t.AutoRedirectInputMark,
+		AutoRedirectOutputMark:                t.AutoRedirectOutputMark,
+		AutoRedirectIPRoute2FallbackRuleIndex: t.AutoRedirectIPRoute2FallbackRuleIndex,
+		LoopbackAddress:                       t.LoopbackAddress,
+		StrictRoute:                           t.StrictRoute,
+		RouteAddress:                          t.RouteAddress,
+		RouteAddressSet:                       t.RouteAddressSet,
+		RouteExcludeAddress:                   t.RouteExcludeAddress,
+		RouteExcludeAddressSet:                t.RouteExcludeAddressSet,
+		IncludeInterface:                      t.IncludeInterface,
+		ExcludeInterface:                      t.ExcludeInterface,
+		IncludeUID:                            t.IncludeUID,
+		IncludeUIDRange:                       t.IncludeUIDRange,
+		ExcludeUID:                            t.ExcludeUID,
+		ExcludeUIDRange:                       t.ExcludeUIDRange,
+		ExcludeSrcPort:                        t.ExcludeSrcPort,
+		ExcludeSrcPortRange:                   t.ExcludeSrcPortRange,
+		ExcludeDstPort:                        t.ExcludeDstPort,
+		ExcludeDstPortRange:                   t.ExcludeDstPortRange,
+		IncludeAndroidUser:                    t.IncludeAndroidUser,
+		IncludePackage:                        t.IncludePackage,
+		ExcludePackage:                        t.ExcludePackage,
+		IncludeMACAddress:                     t.IncludeMACAddress,
+		ExcludeMACAddress:                     t.ExcludeMACAddress,
+		EndpointIndependentNat:                t.EndpointIndependentNat,
+		UDPTimeout:                            t.UDPTimeout,
+		ICMPTimeout:                           t.ICMPTimeout,
+		DisableICMPForwarding:                 t.DisableICMPForwarding,
+		CongestionController:                  t.CongestionController,
+		FileDescriptor:                        t.FileDescriptor,
+		Inet4RouteAddress:                     t.Inet4RouteAddress,
+		Inet6RouteAddress:                     t.Inet6RouteAddress,
+		Inet4RouteExcludeAddress:              t.Inet4RouteExcludeAddress,
+		Inet6RouteExcludeAddress:              t.Inet6RouteExcludeAddress,
+		RecvMsgX:                              t.RecvMsgX,
+		SendMsgX:                              t.SendMsgX,
+		ProcessorsPerChannel:                  t.ProcessorsPerChannel,
+	}
+}
+
+// RawTuicServerFromEffective converts an effective TUIC server config into the
+// raw form persisted in service.yaml.
+func RawTuicServerFromEffective(t LC.TuicServer) *RawTuicServer {
+	return &RawTuicServer{
+		Enable:                t.Enable,
+		Listen:                t.Listen,
+		Token:                 t.Token,
+		Users:                 t.Users,
+		Certificate:           t.Certificate,
+		PrivateKey:            t.PrivateKey,
+		ClientAuthType:        t.ClientAuthType,
+		ClientAuthCert:        t.ClientAuthCert,
+		EchKey:                t.EchKey,
+		CongestionController:  t.CongestionController,
+		MaxIdleTime:           t.MaxIdleTime,
+		AuthenticationTimeout: t.AuthenticationTimeout,
+		ALPN:                  t.ALPN,
+		MaxUdpRelayPacketSize: t.MaxUdpRelayPacketSize,
+		MaxDatagramFrameSize:  t.MaxDatagramFrameSize,
+		CWND:                  t.CWND,
+		BBRProfile:            t.BBRProfile,
+		MuxOption:             t.MuxOption,
 	}
 }
 

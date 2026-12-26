@@ -312,6 +312,7 @@ export interface SourceStatus extends ConfigSource {
 }
 
 export interface ServiceConfigInfo {
+  'proxy-enabled'?: boolean;
   'external-controller': string;
   'external-controller-tls'?: string;
   'external-controller-unix'?: string;

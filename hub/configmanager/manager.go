@@ -13,6 +13,7 @@ import (
 	"github.com/metacubex/mihomo/component/configsource"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
 )
 
@@ -114,6 +115,11 @@ func New(opts Options) (*Manager, error) {
 
 	svc, err := config.LoadServiceConfig(servicePath)
 	if err == nil {
+		if migrateLocalCapabilities(svc, defaultLocalPath) && !opts.Explicit {
+			if saveErr := config.SaveServiceConfig(servicePath, svc); saveErr != nil {
+				log.Warnln("[ConfigSource] migrate local service capabilities failed: %s", saveErr.Error())
+			}
+		}
 		if err := svc.NormalizeAndValidate(homeDir, defaultLocalPath); err != nil {
 			return nil, err
 		}
@@ -171,6 +177,21 @@ func New(opts Options) (*Manager, error) {
 		}
 	}
 	return m, nil
+}
+
+func migrateLocalCapabilities(svc *config.ServiceConfig, localPath string) bool {
+	if svc == nil || localPath == "" {
+		return false
+	}
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		return false
+	}
+	raw, err := config.UnmarshalRawConfig(data)
+	if err != nil {
+		return false
+	}
+	return svc.PopulateLocalCapabilities(raw, true)
 }
 
 // HomeDir returns the data directory.
@@ -371,6 +392,67 @@ func (m *Manager) UpdateServiceConfig(ctx context.Context, svc *config.ServiceCo
 			return fmt.Errorf("service config saved but applying active config failed: %w", err)
 		}
 	}
+	return nil
+}
+
+// UpdateServiceOverrides mutates local service config overrides and persists
+// them to service.yaml.
+func (m *Manager) UpdateServiceOverrides(update func(*config.ServiceConfig)) error {
+	if update == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.service == nil {
+		return errors.New("service config is not initialized")
+	}
+	clone, err := cloneServiceConfig(m.service)
+	if err != nil {
+		return err
+	}
+	update(clone)
+	if err := clone.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
+		return err
+	}
+	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
+		return err
+	}
+	m.service = clone
+	m.serviceFromFile = true
+	return nil
+}
+
+// SetProxyEnabled toggles the runtime proxy state and persists the preference
+// to service.yaml so restarts keep the same state.
+func (m *Manager) SetProxyEnabled(enabled bool) error {
+	if err := executor.SetProxyEnabled(enabled); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if m.service == nil {
+		m.mu.Unlock()
+		_ = executor.SetProxyEnabled(!enabled)
+		return errors.New("service config is not initialized")
+	}
+	if m.service.ProxyEnabled == enabled {
+		m.mu.Unlock()
+		return nil
+	}
+	clone, err := cloneServiceConfig(m.service)
+	if err != nil {
+		m.mu.Unlock()
+		_ = executor.SetProxyEnabled(!enabled)
+		return err
+	}
+	clone.ProxyEnabled = enabled
+	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
+		m.mu.Unlock()
+		_ = executor.SetProxyEnabled(!enabled)
+		return err
+	}
+	m.service = clone
+	m.serviceFromFile = true
+	m.mu.Unlock()
 	return nil
 }
 

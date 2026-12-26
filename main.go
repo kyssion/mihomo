@@ -223,6 +223,11 @@ func main() {
 		return
 	}
 
+	executor.SetProxyEnabledInitial(serviceConfig.ProxyEnabled)
+	if !serviceConfig.ProxyEnabled {
+		log.Infoln("Proxy is disabled by local service config; enable it from the Web console (Overview page)")
+	}
+
 	var options []hub.Option
 	if externalUI != "" {
 		options = append(options, hub.WithExternalUI(externalUI))

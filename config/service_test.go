@@ -25,6 +25,15 @@ secret: abc
 	if svc.ExternalController != "127.0.0.1:19090" || svc.ExternalUI != "ui" || svc.Secret != "abc" {
 		t.Fatalf("unexpected extracted service config: %+v", svc)
 	}
+	if svc.ProxyEnabled {
+		t.Fatal("proxy should be disabled by default in service config")
+	}
+	if svc.Mode == nil || svc.Mode.String() != "rule" || svc.LogLevel == nil || svc.LogLevel.String() != "info" ||
+		svc.IPv6 == nil || !*svc.IPv6 || svc.SnifferEnabled == nil || *svc.SnifferEnabled ||
+		svc.TCPConcurrent == nil || *svc.TCPConcurrent || svc.FindProcessMode == nil || svc.MixedPort == nil ||
+		svc.Tun == nil || svc.TuicServer == nil {
+		t.Fatalf("expected local client capabilities to be extracted: %+v", svc)
+	}
 	if len(svc.ConfigSources) != 1 || svc.ConfigSources[0].Name != "local" || svc.ConfigSources[0].Path != "clash-config.yaml" {
 		t.Fatalf("unexpected config sources: %+v", svc.ConfigSources)
 	}
@@ -49,6 +58,10 @@ secret: abc
 	}
 	if loaded.ExternalController != svc.ExternalController || loaded.Secret != svc.Secret || loaded.ActiveConfigSource != "local" {
 		t.Fatalf("loaded service config mismatch: %+v", loaded)
+	}
+	if loaded.Mode == nil || loaded.Mode.String() != "rule" || loaded.MixedPort == nil || loaded.Tun == nil ||
+		loaded.SnifferEnabled == nil || loaded.ProxyEnabled {
+		t.Fatalf("local capability fields not persisted: %+v", loaded)
 	}
 }
 

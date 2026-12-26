@@ -525,10 +525,10 @@ export function SettingsPage() {
             <Settings2 size={18} /> 基本设置
           </span>
         }
-        subtitle="修改后会通过 PATCH /configs 立即生效，无需重启"
+        subtitle="修改会立即生效并持久化到本地 service.yaml，重启后保持并覆盖远程配置中的同名字段"
         actions={
           <div className="card-actions">
-            <Badge tone="info">实时生效</Badge>
+            <Badge tone="success">本地持久化</Badge>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -697,7 +697,7 @@ export function SettingsPage() {
               {savingGeneral ? <Spinner /> : <Save size={15} />}
               保存并应用
             </button>
-            <span className="muted">修改的是运行中配置，不会写回磁盘文件；可使用「一键还原」恢复为当前配置源配置</span>
+            <span className="muted">修改会立即生效并写入本地 service.yaml，重启后保持一致，并优先于远程 Clash YAML 的同名字段</span>
           </div>
         </form>
       </Card>
@@ -1091,7 +1091,7 @@ export function SettingsPage() {
             <CloudUpload size={18} /> TUIC 服务端
           </span>
         }
-        subtitle="在内核中直接开启 TUIC 代理服务（PATCH /configs 的 tuic-server）"
+        subtitle="在内核中直接开启 TUIC 代理服务（设置会持久化到本地 service.yaml）"
         actions={
           <div className="card-actions">
             <Badge tone={tuic.enable ? 'success' : 'neutral'}>{tuic.enable ? '已启用' : '未启用'}</Badge>
@@ -1447,7 +1447,7 @@ export function SettingsPage() {
         }
       >
         <p className="modal-text">
-          将重新加载当前生效配置源（本地配置文件或远程订阅）并重新应用，清除本页面以及其它运行时的临时修改。若当前处于代理暂停状态，代理会保持暂停，修改在启动代理后生效。
+          将重新加载当前生效配置源（本地配置文件或远程订阅）并按本地 service.yaml 中的客户端配置重新应用。已保存的本地设置（端口、模式、TUN、TUIC、嗅探等）仍然优先于配置源中的同名字段；若当前代理处于暂停状态，还原后仍保持暂停。
         </p>
       </Modal>
     </div>

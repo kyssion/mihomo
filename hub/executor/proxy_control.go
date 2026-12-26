@@ -23,6 +23,14 @@ func ProxyPaused() bool {
 	return proxyPaused
 }
 
+// SetProxyEnabledInitial sets the initial proxy state before any config is
+// applied (used at process startup).
+func SetProxyEnabledInitial(enabled bool) {
+	mux.Lock()
+	proxyPaused = !enabled
+	mux.Unlock()
+}
+
 // SetProxyEnabled enables or pauses proxy capabilities. The external
 // controller / API server is left untouched and stays available in both states.
 func SetProxyEnabled(enabled bool) error {

@@ -168,6 +168,12 @@ func resetConfigs(w http.ResponseWriter, r *http.Request) {
 }
 
 func updateProxyControl(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
@@ -176,7 +182,7 @@ func updateProxyControl(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, ErrBadRequest)
 		return
 	}
-	if err := executor.SetProxyEnabled(*req.Enabled); err != nil {
+	if err := m.SetProxyEnabled(*req.Enabled); err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
 		return
@@ -374,6 +380,74 @@ func pointerOrDefaultTuicServer(p *tuicServerSchema, def LC.TuicServer) LC.TuicS
 	return def
 }
 
+func ptr[T any](v T) *T { return &v }
+
+func persistLocalOverrides(svc *config.ServiceConfig, patch *configSchema, effective *config.General) {
+	if patch.Port != nil {
+		svc.Port = ptr(*patch.Port)
+	}
+	if patch.SocksPort != nil {
+		svc.SocksPort = ptr(*patch.SocksPort)
+	}
+	if patch.RedirPort != nil {
+		svc.RedirPort = ptr(*patch.RedirPort)
+	}
+	if patch.TProxyPort != nil {
+		svc.TProxyPort = ptr(*patch.TProxyPort)
+	}
+	if patch.MixedPort != nil {
+		svc.MixedPort = ptr(*patch.MixedPort)
+	}
+	if patch.Tun != nil {
+		svc.Tun = config.RawTunFromEffective(effective.Tun)
+	}
+	if patch.TuicServer != nil {
+		svc.TuicServer = config.RawTuicServerFromEffective(effective.TuicServer)
+	}
+	if patch.ShadowSocksConfig != nil {
+		svc.ShadowSocksConfig = ptr(*patch.ShadowSocksConfig)
+	}
+	if patch.VmessConfig != nil {
+		svc.VmessConfig = ptr(*patch.VmessConfig)
+	}
+	if patch.AllowLan != nil {
+		svc.AllowLan = ptr(*patch.AllowLan)
+	}
+	if patch.SkipAuthPrefixes != nil {
+		svc.SkipAuthPrefixes = ptr(*patch.SkipAuthPrefixes)
+	}
+	if patch.LanAllowedIPs != nil {
+		svc.LanAllowedIPs = ptr(*patch.LanAllowedIPs)
+	}
+	if patch.LanDisAllowedIPs != nil {
+		svc.LanDisAllowedIPs = ptr(*patch.LanDisAllowedIPs)
+	}
+	if patch.BindAddress != nil {
+		svc.BindAddress = ptr(*patch.BindAddress)
+	}
+	if patch.Mode != nil {
+		svc.Mode = ptr(*patch.Mode)
+	}
+	if patch.LogLevel != nil {
+		svc.LogLevel = ptr(*patch.LogLevel)
+	}
+	if patch.IPv6 != nil {
+		svc.IPv6 = ptr(*patch.IPv6)
+	}
+	if patch.Sniffing != nil {
+		svc.SnifferEnabled = ptr(*patch.Sniffing)
+	}
+	if patch.TcpConcurrent != nil {
+		svc.TCPConcurrent = ptr(*patch.TcpConcurrent)
+	}
+	if patch.FindProcessMode != nil {
+		svc.FindProcessMode = ptr(*patch.FindProcessMode)
+	}
+	if patch.InterfaceName != nil {
+		svc.Interface = ptr(*patch.InterfaceName)
+	}
+}
+
 func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	general := &configSchema{}
 	if err := render.DecodeJSON(r.Body, &general); err != nil {
@@ -382,6 +456,7 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var applied *config.General
 	err := executor.PatchGeneral(func(current *config.General) {
 		if general.Port != nil {
 			current.Port = *general.Port
@@ -446,7 +521,15 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		if general.InterfaceName != nil {
 			current.Interface = *general.InterfaceName
 		}
+		applied = current
 	})
+	if err == nil && applied != nil {
+		if m := configmanager.Current(); m != nil {
+			err = m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
+				persistLocalOverrides(svc, general, applied)
+			})
+		}
+	}
 	if err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))

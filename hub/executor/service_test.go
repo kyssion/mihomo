@@ -3,7 +3,11 @@ package executor
 import (
 	"testing"
 
+	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 func intPtr(v int) *int { return &v }
@@ -75,5 +79,69 @@ rules:
 	}
 	if _, ok := cfg.Proxies["remote-group"]; !ok {
 		t.Fatalf("expected remote proxy group to be loaded")
+	}
+}
+
+func TestParseWithServiceLocalCapabilityOverrides(t *testing.T) {
+	clashYAML := []byte(`mixed-port: 17890
+port: 7890
+allow-lan: true
+bind-address: 0.0.0.0
+mode: global
+log-level: debug
+ipv6: true
+tcp-concurrent: true
+find-process-mode: always
+interface-name: eth0
+sniffer:
+  enable: true
+tun:
+  enable: true
+  stack: mixed
+tuic-server:
+  enable: true
+  listen: 0.0.0.0:8443
+rules:
+  - MATCH,DIRECT
+`)
+	svc := config.DefaultServiceConfig()
+	mode := tunnel.Rule
+	svc.Mode = &mode
+	logLevel := log.INFO
+	svc.LogLevel = &logLevel
+	ipv6 := false
+	svc.IPv6 = &ipv6
+	allowLan := false
+	svc.AllowLan = &allowLan
+	bind := "127.0.0.1"
+	svc.BindAddress = &bind
+	snifferEnabled := false
+	svc.SnifferEnabled = &snifferEnabled
+	tcpConcurrent := false
+	svc.TCPConcurrent = &tcpConcurrent
+	findMode := process.FindProcessStrict
+	svc.FindProcessMode = &findMode
+	iface := "utun9"
+	svc.Interface = &iface
+	mixed := 17891
+	svc.MixedPort = &mixed
+	port := 7891
+	svc.Port = &port
+	svc.Tun = &config.RawTun{Enable: false, Stack: C.TunMixed, DNSHijack: []string{"0.0.0.0:53"}}
+	svc.TuicServer = &config.RawTuicServer{Enable: false, Listen: "127.0.0.1:9443"}
+
+	cfg, err := config.ParseWithService(clashYAML, svc)
+	if err != nil {
+		t.Fatalf("ParseWithService: %v", err)
+	}
+	g := cfg.General
+	if g.MixedPort != 17891 || g.Port != 7891 || g.AllowLan || g.BindAddress != "127.0.0.1" ||
+		g.Mode.String() != "rule" || g.LogLevel.String() != "info" || g.IPv6 ||
+		g.TCPConcurrent || g.FindProcessMode != process.FindProcessStrict || g.Interface != "utun9" ||
+		g.Tun.Enable || g.Tun.Stack != C.TunMixed || g.TuicServer.Enable || g.TuicServer.Listen != "127.0.0.1:9443" {
+		t.Fatalf("local capability overrides not applied: %+v", g)
+	}
+	if cfg.Sniffer.Enable {
+		t.Fatal("local sniffer-enabled=false should override remote sniffer.enable")
 	}
 }

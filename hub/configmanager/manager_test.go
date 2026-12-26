@@ -49,6 +49,12 @@ func TestManagerLocalAndRemoteSources(t *testing.T) {
 	if svc.ExternalController != "127.0.0.1:19090" || svc.Secret != "local-secret" || svc.ActiveConfigSource != "local" {
 		t.Fatalf("unexpected extracted service config: %+v", svc)
 	}
+	if svc.ProxyEnabled {
+		t.Fatal("expected proxy to be disabled by default")
+	}
+	if svc.Mode == nil || svc.Mode.String() != "rule" || svc.MixedPort == nil || *svc.MixedPort != 0 {
+		t.Fatalf("expected local capabilities to be extracted into service config: %+v", svc)
+	}
 	data, err := m.ResolveActive()
 	if err != nil || string(data) != localYAML {
 		t.Fatalf("ResolveActive local: %v %q", err, data)
@@ -209,6 +215,94 @@ func TestManagerExplicitModeAndError(t *testing.T) {
 	mu.Unlock()
 	if got != string(explicitBytes) {
 		t.Fatalf("expected explicit bytes after ApplyActive, got %q", got)
+	}
+}
+
+func TestManagerMigratesExistingServiceConfig(t *testing.T) {
+	oldHome := C.Path.HomeDir()
+	home := t.TempDir()
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(oldHome)
+
+	localPath := filepath.Join(home, "clash-config.yaml")
+	localYAML := "mixed-port: 17890\nmode: direct\nlog-level: debug\nsniffer:\n  enable: true\nexternal-controller: 127.0.0.1:19090\nsecret: old-secret\n"
+	if err := os.WriteFile(localPath, []byte(localYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	servicePath := filepath.Join(home, "service.yaml")
+	oldService := `external-controller: 127.0.0.1:19090
+secret: old-secret
+config-sources:
+  - name: local
+    type: local
+    path: clash-config.yaml
+active-config-source: local
+`
+	if err := os.WriteFile(servicePath, []byte(oldService), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := New(Options{HomeDir: home, DefaultLocalPath: localPath})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer m.Stop()
+	svc := m.Service()
+	if svc.Mode == nil || svc.Mode.String() != "direct" || svc.MixedPort == nil || *svc.MixedPort != 17890 ||
+		svc.LogLevel == nil || svc.LogLevel.String() != "debug" || svc.SnifferEnabled == nil || !*svc.SnifferEnabled {
+		t.Fatalf("existing service config was not migrated from local config: %+v", svc)
+	}
+	if svc.ProxyEnabled {
+		t.Fatal("expected migrated proxy-enabled default false")
+	}
+	saved, err := config.LoadServiceConfig(servicePath)
+	if err != nil {
+		t.Fatalf("reload migrated service config: %v", err)
+	}
+	if saved.MixedPort == nil || *saved.MixedPort != 17890 || saved.Mode == nil || saved.Mode.String() != "direct" {
+		t.Fatalf("migrated service config was not persisted: %+v", saved)
+	}
+}
+
+func TestManagerUpdateServiceOverrides(t *testing.T) {
+	oldHome := C.Path.HomeDir()
+	home := t.TempDir()
+	C.SetHomeDir(home)
+	defer C.SetHomeDir(oldHome)
+
+	localPath := filepath.Join(home, "clash-config.yaml")
+	if err := os.WriteFile(localPath, []byte(localYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{HomeDir: home, DefaultLocalPath: localPath})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer m.Stop()
+
+	if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
+		port := 17891
+		svc.MixedPort = &port
+		allowLan := true
+		svc.AllowLan = &allowLan
+		snifferEnabled := true
+		svc.SnifferEnabled = &snifferEnabled
+		svc.Tun = &config.RawTun{Enable: false, Stack: C.TunMixed}
+		svc.ProxyEnabled = true
+	}); err != nil {
+		t.Fatalf("UpdateServiceOverrides: %v", err)
+	}
+	saved, err := config.LoadServiceConfig(filepath.Join(home, "service.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.MixedPort == nil || *saved.MixedPort != 17891 || saved.AllowLan == nil || !*saved.AllowLan ||
+		saved.SnifferEnabled == nil || !*saved.SnifferEnabled || saved.Tun == nil || saved.Tun.Stack != C.TunMixed ||
+		!saved.ProxyEnabled {
+		t.Fatalf("service overrides not persisted: %+v", saved)
+	}
+	if got := m.Service(); got.MixedPort == nil || *got.MixedPort != 17891 {
+		t.Fatalf("in-memory service overrides not updated: %+v", got)
 	}
 }
 
