@@ -104,7 +104,12 @@ func (s *ShadowSocks) Listen(tunnel C.Tunnel) error {
 
 // Close implements constant.InboundListener
 func (s *ShadowSocks) Close() error {
-	return s.l.Close()
+	if s.l == nil {
+		return nil
+	}
+	err := s.l.Close()
+	s.l = nil
+	return err
 }
 
 var _ C.InboundListener = (*ShadowSocks)(nil)

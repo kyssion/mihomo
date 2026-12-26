@@ -8,16 +8,19 @@ import {
   Eraser,
   Globe2,
   Network,
+  Pause,
+  Play,
   RefreshCcw,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { usePoll, useWebSocket } from '../lib/hooks';
-import { formatBytes, formatDurationFrom, formatRate } from '../lib/format';
+import { classNames, formatBytes, formatDurationFrom, formatRate } from '../lib/format';
 import { useApp } from '../context/AppContext';
-import { Badge, Card, EmptyState, Segmented, SwitchRow } from '../components/ui';
+import { Badge, Card, EmptyState, Segmented, Spinner, SwitchRow } from '../components/ui';
 import { TrafficChart, type TrafficPoint } from '../components/TrafficChart';
-import type { ConnectionsSnapshot, MemoryData, Mode, TrafficData, TrackerInfo } from '../types';
+import type { ConnectionsSnapshot, MemoryData, Mode, ProxyControlStatus, TrafficData, TrackerInfo } from '../types';
 
 function chainDisplay(chains: string[] | null | undefined): string {
   const parts = (chains ?? []).filter(Boolean);
@@ -46,6 +49,9 @@ export function OverviewPage() {
   );
 
   const connections = usePoll(() => api.get<ConnectionsSnapshot>('/connections'), 3000);
+  const proxyControl = usePoll<ProxyControlStatus>(() => api.get<ProxyControlStatus>('/configs/proxy'), 3000);
+  const proxyPaused = proxyControl.data?.paused ?? false;
+  const proxyStatusReady = proxyControl.data !== undefined;
 
   const snapshot = connections.data;
   const connectionCount = snapshot?.connections?.length ?? 0;
@@ -58,8 +64,24 @@ export function OverviewPage() {
 
   const applyPatch = async (patch: Record<string, unknown>, message: string) => {
     setBusy(Object.keys(patch).join(','));
-    await patchConfig(patch, message);
+    await patchConfig(patch, proxyPaused ? `${message}（代理恢复后生效）` : message);
     setBusy(null);
+  };
+
+  const toggleProxy = async () => {
+    if (!proxyControl.data) return;
+    const enabled = proxyControl.data.paused;
+    setBusy('proxy-control');
+    try {
+      const result = await api.put<ProxyControlStatus>('/configs/proxy', { enabled });
+      proxyControl.setData(result);
+      toast(enabled ? '代理已启动' : '代理已暂停，控制面保持在线', enabled ? 'success' : 'info');
+      connections.refresh();
+    } catch (err) {
+      toast((err as Error).message || '切换代理状态失败', 'error');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const doAction = async (label: string, action: () => Promise<unknown>) => {
@@ -90,6 +112,37 @@ export function OverviewPage() {
 
   return (
     <div className="page-stack">
+      <Card className={classNames('proxy-control-card', proxyPaused && 'proxy-control-paused')}>
+        <div className="proxy-control-row">
+          <div className="proxy-control-main">
+            <span className={classNames('proxy-control-icon', proxyPaused && 'paused')}>
+              {proxyPaused ? <Pause size={20} /> : <ShieldCheck size={20} />}
+            </span>
+            <div className="proxy-control-text">
+              <div className="proxy-control-title">
+                <strong>代理服务</strong>
+                <Badge tone={proxyPaused ? 'warning' : 'success'}>{proxyPaused ? '已暂停' : '运行中'}</Badge>
+                {proxyControl.error && <span className="muted">状态获取失败</span>}
+              </div>
+              <p className="proxy-control-desc">
+                {proxyPaused
+                  ? '代理端口、TUN 与现有连接已停止，控制面 API 和 Web 页面保持在线。暂停期间修改的配置会保留，启动后按最新配置恢复。'
+                  : '关闭后只停止所有代理端口、TUN 与现有代理连接，控制面 API 和 Web 页面继续可用，可随时重新启动。'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={classNames('btn', proxyPaused ? 'btn-primary' : 'btn-danger')}
+            disabled={busy !== null || !proxyStatusReady}
+            onClick={() => void toggleProxy()}
+          >
+            {busy === 'proxy-control' ? <Spinner size={15} /> : proxyPaused ? <Play size={15} /> : <Pause size={15} />}
+            {proxyPaused ? '启动代理' : '暂停代理'}
+          </button>
+        </div>
+      </Card>
+
       <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-icon stat-cyan">
@@ -149,7 +202,10 @@ export function OverviewPage() {
           <TrafficChart points={history} />
         </Card>
 
-        <Card title="快捷控制" subtitle="改动会立即应用到运行中的内核">
+        <Card
+          title="快捷控制"
+          subtitle={proxyPaused ? '代理已暂停：修改会保留并在启动代理后生效' : '改动会立即应用到运行中的内核'}
+        >
           <div className="quick-mode">
             <div className="field-label">代理模式</div>
             <Segmented<Mode>

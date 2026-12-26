@@ -938,6 +938,84 @@ input[type='checkbox'] {
   text-overflow: ellipsis;
 }
 
+/* ---------- Proxy control ---------- */
+
+.proxy-control-card {
+  border-color: rgba(52, 211, 153, 0.28);
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.09), var(--surface) 62%);
+}
+
+.proxy-control-card.proxy-control-paused {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: linear-gradient(135deg, var(--amber-soft), var(--surface) 62%);
+}
+
+.proxy-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.proxy-control-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-width: 260px;
+}
+
+.proxy-control-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.proxy-control-icon.paused {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.proxy-control-text {
+  min-width: 0;
+}
+
+.proxy-control-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.proxy-control-title strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.proxy-control-title .muted {
+  font-size: 11px;
+  color: var(--red);
+}
+
+.proxy-control-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.proxy-control-row > .btn {
+  min-width: 112px;
+  justify-content: center;
+}
+
 /* ---------- Traffic chart ---------- */
 
 .traffic-chart {

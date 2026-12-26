@@ -95,7 +95,9 @@ func (n *Naive) Close() error {
 	if n.l == nil {
 		return nil
 	}
-	return n.l.Close()
+	err := n.l.Close()
+	n.l = nil
+	return err
 }
 
 var _ C.InboundListener = (*Naive)(nil)

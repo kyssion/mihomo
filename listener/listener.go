@@ -512,10 +512,9 @@ func ReCreateTun(tunConf LC.Tun, tunnel C.Tunnel) {
 		}
 	}()
 
-	if tunConf.Equal(LastTunConf) {
-		if tunLister != nil { // some default value in dialer maybe changed when config reload, reset at here
-			tunLister.OnReload()
-		}
+	if tunConf.Equal(LastTunConf) && tunLister != nil {
+		// some default value in dialer maybe changed when config reload, reset at here
+		tunLister.OnReload()
 		return
 	}
 
@@ -722,6 +721,23 @@ func closeTunListener() {
 		tunLister.Close()
 		tunLister = nil
 	}
+}
+
+// CloseAllProxyListeners closes all proxy-related inbound listeners, custom
+// listeners, tunnel listeners and TUN. It does not touch the external
+// controller HTTP server.
+func CloseAllProxyListeners(tunnel C.Tunnel) {
+	PatchInboundListeners(map[string]C.InboundListener{}, tunnel, true)
+	PatchTunnel(nil, tunnel)
+	ReCreateHTTP(0, tunnel)
+	ReCreateSocks(0, tunnel)
+	ReCreateRedir(0, tunnel)
+	ReCreateTProxy(0, tunnel)
+	ReCreateMixed(0, tunnel)
+	ReCreateShadowSocks("", tunnel)
+	ReCreateVmess("", tunnel)
+	ReCreateTuic(LC.TuicServer{}, tunnel)
+	ReCreateTun(LC.Tun{}, tunnel)
 }
 
 func Cleanup() {

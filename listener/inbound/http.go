@@ -95,6 +95,7 @@ func (h *HTTP) Close() error {
 			errs = append(errs, fmt.Errorf("close tcp listener %s err: %w", l.Address(), err))
 		}
 	}
+	h.l = nil
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}

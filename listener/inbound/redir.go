@@ -71,6 +71,7 @@ func (r *Redir) Close() error {
 			errs = append(errs, fmt.Errorf("close redir listener %s err: %w", l.Address(), err))
 		}
 	}
+	r.l = nil
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}

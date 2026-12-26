@@ -127,10 +127,12 @@ func (s *ShadowQuic) Listen(tunnel C.Tunnel) error {
 }
 
 func (s *ShadowQuic) Close() error {
-	if s.l != nil {
-		return s.l.Close()
+	if s.l == nil {
+		return nil
 	}
-	return nil
+	err := s.l.Close()
+	s.l = nil
+	return err
 }
 
 var _ C.InboundListener = (*ShadowQuic)(nil)

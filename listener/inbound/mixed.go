@@ -109,6 +109,8 @@ func (m *Mixed) Close() error {
 			errs = append(errs, fmt.Errorf("close udp listener %s err: %w", l.Address(), err))
 		}
 	}
+	m.l = nil
+	m.lUDP = nil
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}

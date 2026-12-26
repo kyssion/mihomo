@@ -284,6 +284,11 @@ export interface VersionInfo {
   version: string;
 }
 
+export interface ProxyControlStatus {
+  enabled: boolean;
+  paused: boolean;
+}
+
 export interface ConfigSource {
   name: string;
   type: 'local' | 'remote' | string;

@@ -40,9 +40,15 @@ import (
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/ntp/ntp"
 	"github.com/metacubex/mihomo/tunnel"
+
+	"golang.org/x/exp/slices"
 )
 
-var mux sync.Mutex
+var (
+	mux           sync.Mutex
+	proxyPaused   bool
+	currentConfig *config.Config
+)
 
 func readConfig(path string) ([]byte, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -89,6 +95,11 @@ func ParseWithBytesAndService(buf []byte, svc *config.ServiceConfig) (*config.Co
 func ApplyConfig(cfg *config.Config, force bool) {
 	mux.Lock()
 	defer mux.Unlock()
+	applyConfigLocked(cfg, force)
+}
+
+func applyConfigLocked(cfg *config.Config, force bool) {
+	currentConfig = cfg
 	log.SetLevel(cfg.General.LogLevel)
 
 	tunnel.OnSuspend()
@@ -110,9 +121,11 @@ func ApplyConfig(cfg *config.Config, force bool) {
 	updateDNS(cfg.DNS, cfg.General.IPv6)
 	updateNTP(cfg.NTP) // initialize NTP after DNS because an NTP server may be a hostname.
 	updateListeners(cfg.General, cfg.Listeners, force)
-	updateTun(cfg.General) // tun should not care "force"
-	updateIPTables(cfg)
-	updateTunnels(cfg.Tunnels)
+	if !proxyPaused {
+		updateTun(cfg.General) // tun should not care "force"
+		updateIPTables(cfg)
+		updateTunnels(cfg.Tunnels)
+	}
 
 	tunnel.OnInnerLoading()
 
@@ -132,6 +145,16 @@ func initInnerTcp() {
 }
 
 func GetGeneral() *config.General {
+	mux.Lock()
+	defer mux.Unlock()
+	general := getGeneralRuntime()
+	if proxyPaused && currentConfig != nil && currentConfig.General != nil {
+		applyPausedGeneral(general, currentConfig.General)
+	}
+	return general
+}
+
+func getGeneralRuntime() *config.General {
 	ports := listener.GetPorts()
 	var authenticator []string
 	if auth := authStore.Default.Authenticator(); auth != nil {
@@ -188,20 +211,37 @@ func GetGeneral() *config.General {
 	return general
 }
 
+func applyListenerSettings(general *config.General) {
+	if listener.AllowLan() != general.AllowLan {
+		listener.SetAllowLan(general.AllowLan)
+	}
+	if !slices.Equal(inbound.SkipAuthPrefixes(), general.SkipAuthPrefixes) {
+		inbound.SetSkipAuthPrefixes(general.SkipAuthPrefixes)
+	}
+	if !slices.Equal(inbound.AllowedIPs(), general.LanAllowedIPs) {
+		inbound.SetAllowedIPs(general.LanAllowedIPs)
+	}
+	if !slices.Equal(inbound.DisAllowedIPs(), general.LanDisAllowedIPs) {
+		inbound.SetDisAllowedIPs(general.LanDisAllowedIPs)
+	}
+	if listener.BindAddress() != general.BindAddress {
+		listener.SetBindAddress(general.BindAddress)
+	}
+}
+
 func updateListeners(general *config.General, listeners map[string]C.InboundListener, force bool) {
-	listener.PatchInboundListeners(listeners, tunnel.Tunnel, true)
-	if !force {
+	if !proxyPaused {
+		listener.PatchInboundListeners(listeners, tunnel.Tunnel, true)
+	}
+	if !force && !proxyPaused {
 		return
 	}
 
-	allowLan := general.AllowLan
-	listener.SetAllowLan(allowLan)
-	inbound.SetSkipAuthPrefixes(general.SkipAuthPrefixes)
-	inbound.SetAllowedIPs(general.LanAllowedIPs)
-	inbound.SetDisAllowedIPs(general.LanDisAllowedIPs)
+	applyListenerSettings(general)
+	if proxyPaused {
+		return
+	}
 
-	bindAddress := general.BindAddress
-	listener.SetBindAddress(bindAddress)
 	listener.ReCreateHTTP(general.Port, tunnel.Tunnel)
 	listener.ReCreateSocks(general.SocksPort, tunnel.Tunnel)
 	listener.ReCreateRedir(general.RedirPort, tunnel.Tunnel)
@@ -302,6 +342,11 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 		resolver.DirectHostResolver = r.DirectResolver
 	} else {
 		resolver.DirectHostResolver = r.Resolver
+	}
+
+	if proxyPaused {
+		dns.ReCreateServer("", nil, nil)
+		return
 	}
 
 	lc := inbound.NewListenConfig()

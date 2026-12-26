@@ -93,7 +93,12 @@ func (s *Snell) Listen(tunnel C.Tunnel) error {
 }
 
 func (s *Snell) Close() error {
-	return s.l.Close()
+	if s.l == nil {
+		return nil
+	}
+	err := s.l.Close()
+	s.l = nil
+	return err
 }
 
 var _ C.InboundListener = (*Snell)(nil)

@@ -1,0 +1,177 @@
+package executor
+
+import (
+	"encoding/json"
+	"errors"
+
+	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/resolver"
+	"github.com/metacubex/mihomo/config"
+	"github.com/metacubex/mihomo/dns"
+	"github.com/metacubex/mihomo/listener"
+	"github.com/metacubex/mihomo/listener/tproxy"
+	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
+	"github.com/metacubex/mihomo/tunnel/statistic"
+)
+
+// ProxyPaused reports whether proxy listeners, TUN and transparent proxy rules
+// are currently paused.
+func ProxyPaused() bool {
+	mux.Lock()
+	defer mux.Unlock()
+	return proxyPaused
+}
+
+// SetProxyEnabled enables or pauses proxy capabilities. The external
+// controller / API server is left untouched and stays available in both states.
+func SetProxyEnabled(enabled bool) error {
+	mux.Lock()
+	defer mux.Unlock()
+	if enabled {
+		return resumeProxyLocked()
+	}
+	return pauseProxyLocked()
+}
+
+func pauseProxyLocked() error {
+	if proxyPaused {
+		return nil
+	}
+	proxyPaused = true
+	listener.CloseAllProxyListeners(tunnel.Tunnel)
+	tproxy.CleanupTProxyIPTables()
+	dns.ReCreateServer("", nil, nil)
+	closeAllProxyConnections()
+	log.Warnln("[Proxy] proxy paused; control plane API and Web console remain available")
+	return nil
+}
+
+func resumeProxyLocked() error {
+	if !proxyPaused {
+		return nil
+	}
+	if currentConfig == nil || currentConfig.General == nil {
+		return errors.New("configuration is not initialized")
+	}
+	cfg := currentConfig
+	proxyPaused = false
+	updateDNS(cfg.DNS, cfg.General.IPv6)
+	updateListeners(cfg.General, cfg.Listeners, true)
+	updateTun(cfg.General)
+	updateIPTables(cfg)
+	updateTunnels(cfg.Tunnels)
+	log.Infoln("[Proxy] proxy resumed")
+	return nil
+}
+
+func closeAllProxyConnections() {
+	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
+		_ = c.Close()
+		return true
+	})
+}
+
+// PatchGeneral mutates the effective general configuration, applies runtime
+// settings and records the result so changes made while paused take effect on
+// resume. Listener recreation is skipped while proxy is paused.
+func PatchGeneral(patch func(general *config.General)) error {
+	mux.Lock()
+	defer mux.Unlock()
+	if currentConfig == nil || currentConfig.General == nil {
+		return errors.New("configuration is not initialized")
+	}
+	general := getGeneralRuntime()
+	if proxyPaused {
+		applyPausedGeneral(general, currentConfig.General)
+	}
+	patch(general)
+	applyGeneralPatchLocked(general)
+	return nil
+}
+
+func applyGeneralPatchLocked(general *config.General) {
+	applyListenerSettings(general)
+	if tunnel.IsSniffing() != general.Sniffing {
+		tunnel.SetSniffing(general.Sniffing)
+	}
+	if dialer.GetTcpConcurrent() != general.TCPConcurrent {
+		dialer.SetTcpConcurrent(general.TCPConcurrent)
+	}
+	if dialer.DefaultInterface.Load() != general.Interface {
+		dialer.DefaultInterface.Store(general.Interface)
+	}
+	if tunnel.Mode() != general.Mode {
+		tunnel.SetMode(general.Mode)
+	}
+	if tunnel.FindProcessMode() != general.FindProcessMode {
+		tunnel.SetFindProcessMode(general.FindProcessMode)
+	}
+	if log.Level() != general.LogLevel {
+		log.SetLevel(general.LogLevel)
+	}
+	if resolver.DisableIPv6 != !general.IPv6 {
+		resolver.DisableIPv6 = !general.IPv6
+	}
+
+	if !proxyPaused {
+		listener.ReCreateHTTP(general.Port, tunnel.Tunnel)
+		listener.ReCreateSocks(general.SocksPort, tunnel.Tunnel)
+		listener.ReCreateRedir(general.RedirPort, tunnel.Tunnel)
+		listener.ReCreateTProxy(general.TProxyPort, tunnel.Tunnel)
+		listener.ReCreateMixed(general.MixedPort, tunnel.Tunnel)
+		listener.ReCreateTun(general.Tun, tunnel.Tunnel)
+		listener.ReCreateShadowSocks(general.ShadowSocksConfig, tunnel.Tunnel)
+		listener.ReCreateVmess(general.VmessConfig, tunnel.Tunnel)
+		listener.ReCreateTuic(general.TuicServer, tunnel.Tunnel)
+	}
+
+	if clone := cloneGeneral(general); clone != nil {
+		currentConfig.General = clone
+	}
+}
+
+func applyPausedGeneral(general, desired *config.General) {
+	general.Port = desired.Port
+	general.SocksPort = desired.SocksPort
+	general.RedirPort = desired.RedirPort
+	general.TProxyPort = desired.TProxyPort
+	general.MixedPort = desired.MixedPort
+	general.Tun = cloneValue(desired.Tun)
+	general.TuicServer = cloneValue(desired.TuicServer)
+	general.ShadowSocksConfig = desired.ShadowSocksConfig
+	general.VmessConfig = desired.VmessConfig
+}
+
+func cloneGeneral(g *config.General) *config.General {
+	if g == nil {
+		return nil
+	}
+	return cloneValuePtr(g)
+}
+
+func cloneValuePtr[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	data, err := json.Marshal(v)
+	if err == nil {
+		out := new(T)
+		if err = json.Unmarshal(data, out); err == nil {
+			return out
+		}
+	}
+	clone := *v
+	return &clone
+}
+
+func cloneValue[T any](v T) T {
+	data, err := json.Marshal(v)
+	if err == nil {
+		var out T
+		if err = json.Unmarshal(data, &out); err == nil {
+			return out
+		}
+	}
+	return v
+}

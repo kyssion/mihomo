@@ -4,15 +4,11 @@ import (
 	"net/netip"
 	"path/filepath"
 
-	"github.com/metacubex/mihomo/adapter/inbound"
-	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/process"
-	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/updater"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
-	"github.com/metacubex/mihomo/listener"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
@@ -25,10 +21,12 @@ import (
 func configRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getConfigs)
+	r.Get("/proxy", getProxyControl)
 	if !embedMode { // disallow update/patch configs in embed mode
 		r.Put("/", updateConfigs)
 		r.Post("/geo", updateGeoDatabases)
 		r.Patch("/", patchConfigs)
+		r.Put("/proxy", updateProxyControl)
 	}
 	return r
 }
@@ -136,11 +134,35 @@ func getConfigs(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, general)
 }
 
-func pointerOrDefault[T any](p *T, def T) T {
-	if p != nil {
-		return *p
+func proxyControlResponse() render.M {
+	paused := executor.ProxyPaused()
+	return render.M{
+		"enabled": !paused,
+		"paused":  paused,
 	}
-	return def
+}
+
+func getProxyControl(w http.ResponseWriter, r *http.Request) {
+	render.JSON(w, r, proxyControlResponse())
+}
+
+func updateProxyControl(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := render.DecodeJSON(r.Body, &req); err != nil || req.Enabled == nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	if err := executor.SetProxyEnabled(*req.Enabled); err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	resp := proxyControlResponse()
+	resp["status"] = "ok"
+	render.JSON(w, r, resp)
 }
 
 func pointerOrDefaultTun(p *tunSchema, def LC.Tun) LC.Tun {
@@ -339,64 +361,75 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if general.AllowLan != nil {
-		listener.SetAllowLan(*general.AllowLan)
-	}
-
-	if general.SkipAuthPrefixes != nil {
-		inbound.SetSkipAuthPrefixes(*general.SkipAuthPrefixes)
-	}
-
-	if general.LanAllowedIPs != nil {
-		inbound.SetAllowedIPs(*general.LanAllowedIPs)
-	}
-
-	if general.LanDisAllowedIPs != nil {
-		inbound.SetDisAllowedIPs(*general.LanDisAllowedIPs)
-	}
-
-	if general.BindAddress != nil {
-		listener.SetBindAddress(*general.BindAddress)
-	}
-
-	if general.Sniffing != nil {
-		tunnel.SetSniffing(*general.Sniffing)
-	}
-
-	if general.TcpConcurrent != nil {
-		dialer.SetTcpConcurrent(*general.TcpConcurrent)
-	}
-
-	if general.InterfaceName != nil {
-		dialer.DefaultInterface.Store(*general.InterfaceName)
-	}
-
-	ports := listener.GetPorts()
-
-	listener.ReCreateHTTP(pointerOrDefault(general.Port, ports.Port), tunnel.Tunnel)
-	listener.ReCreateSocks(pointerOrDefault(general.SocksPort, ports.SocksPort), tunnel.Tunnel)
-	listener.ReCreateRedir(pointerOrDefault(general.RedirPort, ports.RedirPort), tunnel.Tunnel)
-	listener.ReCreateTProxy(pointerOrDefault(general.TProxyPort, ports.TProxyPort), tunnel.Tunnel)
-	listener.ReCreateMixed(pointerOrDefault(general.MixedPort, ports.MixedPort), tunnel.Tunnel)
-	listener.ReCreateTun(pointerOrDefaultTun(general.Tun, listener.LastTunConf), tunnel.Tunnel)
-	listener.ReCreateShadowSocks(pointerOrDefault(general.ShadowSocksConfig, ports.ShadowSocksConfig), tunnel.Tunnel)
-	listener.ReCreateVmess(pointerOrDefault(general.VmessConfig, ports.VmessConfig), tunnel.Tunnel)
-	listener.ReCreateTuic(pointerOrDefaultTuicServer(general.TuicServer, listener.LastTuicConf), tunnel.Tunnel)
-
-	if general.Mode != nil {
-		tunnel.SetMode(*general.Mode)
-	}
-
-	if general.FindProcessMode != nil {
-		tunnel.SetFindProcessMode(*general.FindProcessMode)
-	}
-
-	if general.LogLevel != nil {
-		log.SetLevel(*general.LogLevel)
-	}
-
-	if general.IPv6 != nil {
-		resolver.DisableIPv6 = !*general.IPv6
+	err := executor.PatchGeneral(func(current *config.General) {
+		if general.Port != nil {
+			current.Port = *general.Port
+		}
+		if general.SocksPort != nil {
+			current.SocksPort = *general.SocksPort
+		}
+		if general.RedirPort != nil {
+			current.RedirPort = *general.RedirPort
+		}
+		if general.TProxyPort != nil {
+			current.TProxyPort = *general.TProxyPort
+		}
+		if general.MixedPort != nil {
+			current.MixedPort = *general.MixedPort
+		}
+		if general.Tun != nil {
+			current.Tun = pointerOrDefaultTun(general.Tun, current.Tun)
+		}
+		if general.TuicServer != nil {
+			current.TuicServer = pointerOrDefaultTuicServer(general.TuicServer, current.TuicServer)
+		}
+		if general.ShadowSocksConfig != nil {
+			current.ShadowSocksConfig = *general.ShadowSocksConfig
+		}
+		if general.VmessConfig != nil {
+			current.VmessConfig = *general.VmessConfig
+		}
+		if general.AllowLan != nil {
+			current.AllowLan = *general.AllowLan
+		}
+		if general.SkipAuthPrefixes != nil {
+			current.SkipAuthPrefixes = *general.SkipAuthPrefixes
+		}
+		if general.LanAllowedIPs != nil {
+			current.LanAllowedIPs = *general.LanAllowedIPs
+		}
+		if general.LanDisAllowedIPs != nil {
+			current.LanDisAllowedIPs = *general.LanDisAllowedIPs
+		}
+		if general.BindAddress != nil {
+			current.BindAddress = *general.BindAddress
+		}
+		if general.Mode != nil {
+			current.Mode = *general.Mode
+		}
+		if general.LogLevel != nil {
+			current.LogLevel = *general.LogLevel
+		}
+		if general.IPv6 != nil {
+			current.IPv6 = *general.IPv6
+		}
+		if general.Sniffing != nil {
+			current.Sniffing = *general.Sniffing
+		}
+		if general.TcpConcurrent != nil {
+			current.TCPConcurrent = *general.TcpConcurrent
+		}
+		if general.FindProcessMode != nil {
+			current.FindProcessMode = *general.FindProcessMode
+		}
+		if general.InterfaceName != nil {
+			current.Interface = *general.InterfaceName
+		}
+	})
+	if err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
 	}
 
 	render.NoContent(w, r)

@@ -158,7 +158,12 @@ func (t *Hysteria2) Listen(tunnel C.Tunnel) error {
 
 // Close implements constant.InboundListener
 func (t *Hysteria2) Close() error {
-	return t.l.Close()
+	if t.l == nil {
+		return nil
+	}
+	err := t.l.Close()
+	t.l = nil
+	return err
 }
 
 var _ C.InboundListener = (*Hysteria2)(nil)

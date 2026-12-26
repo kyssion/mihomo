@@ -42,6 +42,8 @@ It provides an overview with real-time traffic/memory charts, proxy group switch
 
 Setting `external-ui` still overrides the embedded console with your own static files. The community [metacubexd](https://github.com/MetaCubeX/metacubexd) dashboard also remains fully compatible.
 
+The **Overview** page includes a proxy master switch to pause or resume proxy capability. Pausing closes all proxy listeners, custom listeners, tunnels, TUN/iptables rules, the DNS listener and active proxy connections, while the external controller API and embedded Web console stay online. Configuration edits and config-source refreshes made while paused are retained and applied when proxy is resumed. Pause state is in-memory only and resets to enabled after restart. API: `GET /configs/proxy`, `PUT /configs/proxy` with `{"enabled": false|true}`.
+
 ## Configuration directory
 
 By default, mihomo stores configuration and runtime data in a `mihomo_config` folder next to the executable (`<executable directory>/mihomo_config`), instead of the user's home directory. On first start, if the folder or configuration files are missing, mihomo creates them automatically, generates a default `clash-config.yaml` and `service.yaml`, and uses them right away. Caches, Geo data, providers, `service.yaml`, and config-source snapshots all live in this folder.

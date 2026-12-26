@@ -164,7 +164,12 @@ func (v *Vless) Listen(tunnel C.Tunnel) error {
 
 // Close implements constant.InboundListener
 func (v *Vless) Close() error {
-	return v.l.Close()
+	if v.l == nil {
+		return nil
+	}
+	err := v.l.Close()
+	v.l = nil
+	return err
 }
 
 var _ C.InboundListener = (*Vless)(nil)

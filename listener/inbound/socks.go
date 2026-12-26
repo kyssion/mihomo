@@ -67,6 +67,8 @@ func (s *Socks) Close() error {
 			errs = append(errs, fmt.Errorf("close udp listener %s err: %w", l.Address(), err))
 		}
 	}
+	s.stl = nil
+	s.sul = nil
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}

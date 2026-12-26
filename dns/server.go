@@ -84,47 +84,44 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
 		return
 	}
 
-	var err error
-	defer func() {
+	_, port, err := net.SplitHostPort(addr)
+	if port == "0" || port == "" || err != nil {
 		if err != nil {
 			log.Errorln("Start DNS server error: %s", err.Error())
 		}
-	}()
-
-	_, port, err := net.SplitHostPort(addr)
-	if port == "0" || port == "" || err != nil {
 		return
 	}
 
+	srv := &Server{service: service}
 	address = addr
-	server = &Server{service: service}
+	server = srv
 
-	go func() {
-		p, err := lc.ListenPacket(context.Background(), "udp", addr)
-		if err != nil {
-			log.Errorln("Start DNS server(UDP) error: %s", err.Error())
-			return
-		}
-
+	// Open listeners synchronously so a subsequent ReCreateServer / pause can
+	// always shut them down, even if called immediately after starting.
+	p, err := lc.ListenPacket(context.Background(), "udp", addr)
+	if err != nil {
+		log.Errorln("Start DNS server(UDP) error: %s", err.Error())
+	} else {
 		if err := sockopt.UDPReuseaddr(p); err != nil {
 			log.Warnln("Failed to Reuse UDP Address: %s", err)
 		}
-
 		log.Infoln("DNS server(UDP) listening at: %s", p.LocalAddr().String())
-		server.udpServer = &D.Server{Addr: addr, PacketConn: p, Handler: server.UDPHandler()}
-		_ = server.udpServer.ActivateAndServe()
-	}()
+		udpServer := &D.Server{Addr: addr, PacketConn: p, Handler: srv.UDPHandler()}
+		srv.udpServer = udpServer
+		go func() {
+			_ = udpServer.ActivateAndServe()
+		}()
+	}
 
-	go func() {
-		l, err := lc.Listen(context.Background(), "tcp", addr)
-		if err != nil {
-			log.Errorln("Start DNS server(TCP) error: %s", err.Error())
-			return
-		}
-
+	l, err := lc.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		log.Errorln("Start DNS server(TCP) error: %s", err.Error())
+	} else {
 		log.Infoln("DNS server(TCP) listening at: %s", l.Addr().String())
-		server.tcpServer = &D.Server{Addr: addr, Listener: l, Handler: server.TCPHandler()}
-		_ = server.tcpServer.ActivateAndServe()
-	}()
-
+		tcpServer := &D.Server{Addr: addr, Listener: l, Handler: srv.TCPHandler()}
+		srv.tcpServer = tcpServer
+		go func() {
+			_ = tcpServer.ActivateAndServe()
+		}()
+	}
 }

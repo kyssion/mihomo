@@ -167,6 +167,7 @@ func (s *Sudoku) Close() error {
 			errs = append(errs, err)
 		}
 	}
+	s.listeners = nil
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}

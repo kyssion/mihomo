@@ -89,6 +89,8 @@ func (t *TProxy) Close() error {
 			errs = append(errs, fmt.Errorf("close udp listener %s err: %w", l.Address(), err))
 		}
 	}
+	t.lTCP = nil
+	t.lUDP = nil
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
