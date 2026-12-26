@@ -16,6 +16,7 @@ func ruleRouter() http.Handler {
 	r.Get("/", getRules)
 	if !embedMode { // disallow update/patch rules in embed mode
 		r.Patch("/disable", disableRules)
+		r.Post("/reset", resetRuleStats)
 	}
 	return r
 }
@@ -70,6 +71,15 @@ func getRules(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, render.M{
 		"rules": rules,
 	})
+}
+
+func resetRuleStats(w http.ResponseWriter, r *http.Request) {
+	for _, rule := range tunnel.Rules() {
+		if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
+			ruleWrapper.ResetStats()
+		}
+	}
+	render.NoContent(w, r)
 }
 
 // disableRules disable or enable rules by their indexes.

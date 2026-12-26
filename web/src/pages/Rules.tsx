@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ListTree, RefreshCw, Search } from 'lucide-react';
+import { ListTree, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { api } from '../lib/api';
 import { usePoll } from '../lib/hooks';
 import { classNames, formatRelative } from '../lib/format';
@@ -23,6 +23,7 @@ export function RulesPage() {
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [toggling, setToggling] = useState<number | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [limit, setLimit] = useState(200);
 
   const poll = usePoll(() => api.get<{ rules: RuleItem[] }>('/rules'), 10000);
@@ -83,6 +84,19 @@ export function RulesPage() {
     }
   };
 
+  const resetStats = async () => {
+    setResetting(true);
+    try {
+      await api.post('/rules/reset');
+      poll.refresh();
+      toast('规则命中统计已重置', 'success');
+    } catch (err) {
+      toast((err as Error).message || '重置统计失败', 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const visible = filtered.slice(0, limit);
 
   return (
@@ -134,6 +148,10 @@ export function RulesPage() {
               <option value="enabled">已启用</option>
               <option value="disabled">已禁用</option>
             </select>
+            <button type="button" className="btn btn-secondary" onClick={() => void resetStats()} disabled={resetting}>
+              {resetting ? <Spinner /> : <RotateCcw size={15} />}
+              重置统计
+            </button>
             <button type="button" className="btn btn-secondary" onClick={() => poll.refresh()} disabled={poll.refreshing}>
               {poll.refreshing ? <Spinner /> : <RefreshCw size={15} />}
               刷新

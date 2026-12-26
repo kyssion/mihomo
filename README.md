@@ -56,6 +56,10 @@ By default, mihomo stores configuration and runtime data in a `mihomo_config` fo
 
 You can still override the directory with `-d <dir>` or `CLASH_HOME_DIR=<dir>`. On Windows, make sure the executable is in a writable folder (for example not `C:\Program Files`), or pass a writable directory such as `-d C:\mihomo_config`, since the kernel creates and writes files inside `mihomo_config` next to the executable.
 
+## Dashboard roadmap
+
+The built-in console roadmap and capability checklist lives in [`docs/dashboard-roadmap.md`](docs/dashboard-roadmap.md).
+
 ## Configuration sources and local service config
 
 Configuration is split into two layers:

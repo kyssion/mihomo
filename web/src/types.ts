@@ -39,6 +39,7 @@ export interface Proxy {
   emptyFallback?: string;
   server?: string;
   port?: number;
+  addr?: string;
   [key: string]: unknown;
 }
 
@@ -253,10 +254,24 @@ export interface MemoryData {
   oslimit: number;
 }
 
+export interface LogField {
+  key: string;
+  value: string;
+}
+
 export interface LogEntry {
   type: string;
   payload: string;
   time?: number;
+  timeText?: string;
+  fields?: LogField[];
+}
+
+export interface StructuredLogEntry {
+  time?: string;
+  level?: string;
+  message?: string;
+  fields?: LogField[];
 }
 
 export interface DNSRecord {

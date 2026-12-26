@@ -48,6 +48,7 @@ export function ProvidersPage() {
   const [showCompatible, setShowCompatible] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [updatingAll, setUpdatingAll] = useState(false);
 
   const poll = usePoll<ProviderData>(async () => {
     const [proxyRes, ruleRes] = await Promise.all([
@@ -130,6 +131,46 @@ export function ProvidersPage() {
     }
   };
 
+  const updateAllProviders = async () => {
+    const targets: Array<{ name: string; kind: 'proxy' | 'rule' }> = [
+      ...Object.values(proxyProviders)
+        .filter((provider) => provider.vehicleType !== 'Compatible')
+        .map((provider) => ({ name: provider.name, kind: 'proxy' as const })),
+      ...Object.values(ruleProviders)
+        .filter((provider) => provider.vehicleType !== 'Inline')
+        .map((provider) => ({ name: provider.name, kind: 'rule' as const })),
+    ];
+    if (targets.length === 0) {
+      toast('没有可更新的 Provider', 'info');
+      return;
+    }
+    setUpdatingAll(true);
+    let success = 0;
+    const failures: string[] = [];
+    try {
+      for (const target of targets) {
+        const path =
+          target.kind === 'proxy'
+            ? `/providers/proxies/${encodeURIComponent(target.name)}`
+            : `/providers/rules/${encodeURIComponent(target.name)}`;
+        try {
+          await api.put(path);
+          success++;
+        } catch (err) {
+          failures.push(`${target.name}: ${(err as Error).message || '失败'}`);
+        }
+      }
+      poll.refresh();
+      if (failures.length === 0) {
+        toast(`全部 Provider 更新完成（${success} 个）`, 'success');
+      } else {
+        toast(`更新完成：成功 ${success} 个，失败 ${failures.length} 个（${failures[0]}${failures.length > 1 ? ' 等' : ''}）`, 'error');
+      }
+    } finally {
+      setUpdatingAll(false);
+    }
+  };
+
   const testProviderProxy = async (providerName: string, proxyName: string) => {
     const key = `test:${proxyName}`;
     setBusyKey(key, true);
@@ -170,9 +211,13 @@ export function ProvidersPage() {
               placeholder={tab === 'proxy' ? '搜索 Provider 或节点…' : '搜索规则 Provider…'}
             />
           </div>
-          <button type="button" className="btn btn-secondary" onClick={() => poll.refresh()} disabled={poll.refreshing}>
+          <button type="button" className="btn btn-secondary" onClick={() => poll.refresh()} disabled={poll.refreshing || updatingAll}>
             {poll.refreshing ? <Spinner /> : <RefreshCw size={15} />}
             刷新
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => void updateAllProviders()} disabled={updatingAll}>
+            {updatingAll ? <Spinner /> : <RefreshCw size={15} />}
+            全部更新
           </button>
         </div>
       </div>
@@ -224,7 +269,7 @@ export function ProvidersPage() {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            disabled={!!busy[`update:${provider.name}`]}
+                            disabled={!!busy[`update:${provider.name}`] || updatingAll}
                             onClick={() => void updateProvider(provider.name, 'proxy')}
                           >
                             {busy[`update:${provider.name}`] ? <Spinner size={14} /> : <RefreshCw size={14} />}
@@ -233,7 +278,7 @@ export function ProvidersPage() {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            disabled={!!busy[`hc:${provider.name}`]}
+                            disabled={!!busy[`hc:${provider.name}`] || updatingAll}
                             onClick={() => void healthCheck(provider.name)}
                           >
                             {busy[`hc:${provider.name}`] ? <Spinner size={14} /> : <HeartPulse size={14} />}
@@ -356,7 +401,7 @@ export function ProvidersPage() {
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          disabled={!!busy[`update:${provider.name}`]}
+                          disabled={!!busy[`update:${provider.name}`] || updatingAll}
                           onClick={() => void updateProvider(provider.name, 'rule')}
                         >
                           {busy[`update:${provider.name}`] ? <Spinner size={14} /> : <RefreshCw size={14} />}

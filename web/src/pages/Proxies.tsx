@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Gauge,
+  Info,
   LifeBuoy,
   ListChecks,
   Pin,
@@ -14,17 +15,18 @@ import {
   Waypoints,
 } from 'lucide-react';
 import { api, proxyPath } from '../lib/api';
-import { usePoll } from '../lib/hooks';
+import { useLocalStorage, usePoll } from '../lib/hooks';
 import {
   classNames,
   delayLevel,
+  formatDateTime,
   formatDelay,
   isGroupType,
   isSelectableGroup,
   lastDelay,
 } from '../lib/format';
 import { useApp } from '../context/AppContext';
-import { Badge, Card, EmptyState, Spinner } from '../components/ui';
+import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
 import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import type { GroupDelayResult, Proxy, ProxyProvider } from '../types';
 
@@ -52,6 +54,11 @@ export function ProxiesPage() {
   const [localNow, setLocalNow] = useState<Record<string, string>>({});
   const [testing, setTesting] = useState<Record<string, boolean>>({});
   const [testingAll, setTestingAll] = useState(false);
+  const [showTestSettings, setShowTestSettings] = useState(false);
+  const [detailName, setDetailName] = useState<string | null>(null);
+  const [testUrl, setTestUrl] = useLocalStorage<string>('mihomo.testUrl', '');
+  const [testTimeout, setTestTimeout] = useLocalStorage<string>('mihomo.testTimeout', '5000');
+  const [testExpected, setTestExpected] = useLocalStorage<string>('mihomo.testExpected', '');
 
   const poll = usePoll<ProxyData>(async () => {
     const [proxyRes, providerRes] = await Promise.all([
@@ -129,15 +136,28 @@ export function ProxiesPage() {
     }
   };
 
-  const testProxy = async (name: string, url = DEFAULT_TEST_URL, silent = false) => {
+  const testOptions = useMemo(() => {
+    const customUrl = testUrl.trim();
+    const parsedTimeout = Number.parseInt(testTimeout, 10);
+    const timeout = Number.isFinite(parsedTimeout) && parsedTimeout >= 100 ? parsedTimeout : 5000;
+    const expected = testExpected.trim();
+    return { customUrl, timeout, expected };
+  }, [testUrl, testTimeout, testExpected]);
+
+  const delayQuery = (url: string, extra = '') => {
+    const expected = testOptions.expected ? `&expected=${encodeURIComponent(testOptions.expected)}` : '';
+    return `url=${encodeURIComponent(url)}&timeout=${testOptions.timeout}${expected}${extra}`;
+  };
+
+  const testProxy = async (name: string, url?: string, silent = false) => {
     const key = `proxy:${name}`;
     setTesting((prev) => ({ ...prev, [key]: true }));
     try {
-      const result = await api.get<{ delay: number }>(
-        `${proxyPath(name)}/delay?url=${encodeURIComponent(url)}&timeout=5000`,
-      );
+      const targetUrl = url || testOptions.customUrl || DEFAULT_TEST_URL;
+      const result = await api.get<{ delay: number }>(`${proxyPath(name)}/delay?${delayQuery(targetUrl)}`);
       setDelays((prev) => ({ ...prev, [name]: result.delay ?? 0 }));
       if (!silent) toast(`${name}：${formatDelay(result.delay)}`, 'success');
+      poll.refresh();
     } catch (err) {
       setDelays((prev) => ({ ...prev, [name]: 0 }));
       if (!silent) toast(`${name} 测速失败：${(err as Error).message}`, 'error');
@@ -152,11 +172,11 @@ export function ProxiesPage() {
 
   const testGroup = async (group: Proxy, silent = false) => {
     const key = `group:${group.name}`;
-    const url = group.testUrl || DEFAULT_TEST_URL;
+    const url = testOptions.customUrl || group.testUrl || DEFAULT_TEST_URL;
     setTesting((prev) => ({ ...prev, [key]: true }));
     try {
       const result = await api.get<GroupDelayResult>(
-        `/group/${encodeURIComponent(group.name)}/delay?url=${encodeURIComponent(url)}&timeout=5000&keep-fixed=true`,
+        `/group/${encodeURIComponent(group.name)}/delay?${delayQuery(url, '&keep-fixed=true')}`,
       );
       setDelays((prev) => {
         const next = { ...prev };
@@ -166,6 +186,7 @@ export function ProxiesPage() {
         return next;
       });
       if (!silent) toast(`${group.name} 测速完成`, 'success');
+      poll.refresh();
       return true;
     } catch (err) {
       if (!silent) toast(`${group.name} 测速失败：${(err as Error).message}`, 'error');
@@ -189,6 +210,15 @@ export function ProxiesPage() {
   };
 
   const selectedGroupCount = groups.length;
+  const detailProxy = detailName ? lookup.get(detailName) : undefined;
+  const detailHistory = useMemo(
+    () => [...(detailProxy?.history ?? [])].reverse(),
+    [detailProxy],
+  );
+  const detailMaxDelay = Math.max(
+    1,
+    ...detailHistory.map((item) => (item.delay > 0 ? item.delay : 0)),
+  );
 
   return (
     <div className="page-stack">
@@ -208,6 +238,14 @@ export function ProxiesPage() {
             <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
             <span>显示隐藏组</span>
           </label>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setShowTestSettings((value) => !value)}
+          >
+            {showTestSettings ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            测速设置
+          </button>
           <button type="button" className="btn btn-secondary" onClick={() => poll.refresh()} disabled={poll.refreshing}>
             {poll.refreshing ? <Spinner /> : <RefreshCw size={15} />}
             刷新
@@ -223,6 +261,38 @@ export function ProxiesPage() {
           </button>
         </div>
       </div>
+
+      {showTestSettings && (
+        <Card className="test-settings-card">
+          <div className="test-settings-grid">
+            <Field label="自定义测速 URL" hint={`留空使用默认地址：${DEFAULT_TEST_URL}`}>
+              <input
+                className="input mono"
+                value={testUrl}
+                onChange={(event) => setTestUrl(event.target.value)}
+                placeholder={DEFAULT_TEST_URL}
+              />
+            </Field>
+            <Field label="超时（毫秒）" hint="默认 5000ms，最小 100ms">
+              <input
+                className="input"
+                inputMode="numeric"
+                value={testTimeout}
+                onChange={(event) => setTestTimeout(event.target.value)}
+                placeholder="5000"
+              />
+            </Field>
+            <Field label="期望状态码" hint="留空表示任意，例如 200-299 或 204">
+              <input
+                className="input mono"
+                value={testExpected}
+                onChange={(event) => setTestExpected(event.target.value)}
+                placeholder="留空任意"
+              />
+            </Field>
+          </div>
+        </Card>
+      )}
 
       {poll.error && !poll.data && (
         <Card>
@@ -429,6 +499,14 @@ export function ProxiesPage() {
                             <button
                               type="button"
                               className="btn btn-ghost btn-xs"
+                              onClick={() => setDetailName(proxy.name)}
+                            >
+                              <Info size={13} />
+                              详情
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
                               disabled={isTesting}
                               onClick={() => void testProxy(proxy.name)}
                             >
@@ -457,6 +535,153 @@ export function ProxiesPage() {
       <div className="list-foot muted">
         共 {selectedGroupCount} 个代理组 · 数据每 10 秒自动刷新
       </div>
+
+      <Modal
+        open={detailName !== null}
+        title={`节点详情${detailProxy ? `：${detailProxy.name}` : ''}`}
+        onClose={() => setDetailName(null)}
+        width={720}
+        footer={
+          <div className="modal-foot-actions">
+            {detailProxy && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={!!testing[`proxy:${detailProxy.name}`]}
+                onClick={() => void testProxy(detailProxy.name)}
+              >
+                {testing[`proxy:${detailProxy.name}`] ? <Spinner size={14} /> : <Timer size={14} />}
+                使用当前设置测速
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost" onClick={() => setDetailName(null)}>
+              关闭
+            </button>
+          </div>
+        }
+      >
+        {!detailProxy ? (
+          <div className="muted">节点不存在或配置已更新。</div>
+        ) : (
+          <div className="proxy-detail">
+            <div className="info-grid">
+              <div className="info-cell">
+                <span>状态</span>
+                <strong>
+                  <span className={classNames('dot', detailProxy.alive === false ? 'dot-red' : 'dot-green')} />{' '}
+                  {detailProxy.alive === false ? '不可用' : '可用'}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>类型</span>
+                <strong>{detailProxy.type || '—'}</strong>
+              </div>
+              <div className="info-cell">
+                <span>地址</span>
+                <strong className="mono">{detailProxy.addr || (detailProxy.server ? `${detailProxy.server}:${detailProxy.port ?? ''}` : '—')}</strong>
+              </div>
+              <div className="info-cell">
+                <span>Provider</span>
+                <strong>{detailProxy['provider-name'] || '—'}</strong>
+              </div>
+              <div className="info-cell">
+                <span>当前延迟</span>
+                <strong>
+                  <span className={classNames('delay-pill', `delay-${delayLevel(getProxyDelay(detailProxy.name))}`)}>
+                    {formatDelay(getProxyDelay(detailProxy.name))}
+                  </span>
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>出口接口 / 路由标记</span>
+                <strong className="mono">
+                  {detailProxy.interface || '—'}
+                  {detailProxy['routing-mark'] !== undefined ? ` / ${detailProxy['routing-mark']}` : ''}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>启动器代理 (dialer-proxy)</span>
+                <strong>{detailProxy['dialer-proxy'] || '—'}</strong>
+              </div>
+              <div className="info-cell">
+                <span>特性</span>
+                <div className="flag-row">
+                  {[
+                    detailProxy.udp && 'UDP',
+                    detailProxy.uot && 'UOT',
+                    detailProxy.xudp && 'XUDP',
+                    detailProxy.tfo && 'TFO',
+                    detailProxy.mptcp && 'MPTCP',
+                    detailProxy.smux && 'SMUX',
+                  ]
+                    .filter(Boolean)
+                    .map((flag) => (
+                      <Badge key={String(flag)}>{String(flag)}</Badge>
+                    ))}
+                  {!detailProxy.udp && !detailProxy.uot && !detailProxy.xudp && !detailProxy.tfo && !detailProxy.mptcp && !detailProxy.smux && (
+                    <span className="muted">—</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="proxy-history-section">
+              <h4>最近测速记录</h4>
+              {detailHistory.length === 0 ? (
+                <div className="muted">暂无测速记录，点击「使用当前设置测速」可立即生成记录。</div>
+              ) : (
+                <div className="latency-history-list">
+                  {detailHistory.map((item, index) => (
+                    <div className="latency-history-row" key={`${item.time}-${index}`}>
+                      <span className="latency-history-time">{formatDateTime(item.time)}</span>
+                      <div className="latency-history-bar-wrap">
+                        <div
+                          className={classNames('latency-history-bar', `delay-bg-${delayLevel(item.delay > 0 ? item.delay : 0)}`)}
+                          style={{ width: `${Math.max(4, Math.min(100, ((item.delay > 0 ? item.delay : detailMaxDelay) / detailMaxDelay) * 100))}%` }}
+                        />
+                      </div>
+                      <span className={classNames('delay-pill', `delay-${delayLevel(item.delay > 0 ? item.delay : 0)}`)}>
+                        {formatDelay(item.delay)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {Object.entries(detailProxy.extra ?? {}).length > 0 && (
+              <div className="proxy-history-section">
+                <h4>按测试 URL 的历史</h4>
+                <div className="latency-extra-list">
+                  {Object.entries(detailProxy.extra ?? {}).map(([url, state]) => (
+                    <div className="latency-extra-item" key={url}>
+                      <div className="latency-extra-url mono" title={url}>
+                        {url}
+                      </div>
+                      <div className="latency-extra-values">
+                        <span className={classNames('dot', state.alive ? 'dot-green' : 'dot-red')} />
+                        <span className="muted">{state.alive ? '可用' : '不可用'}</span>
+                        <span className="mono">
+                          {[...(state.history ?? [])]
+                            .reverse()
+                            .slice(0, 5)
+                            .map((item) => formatDelay(item.delay))
+                            .join(' · ') || '暂无记录'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <details className="proxy-raw-details">
+              <summary>原始节点数据</summary>
+              <pre className="code-block">{JSON.stringify(detailProxy, null, 2)}</pre>
+            </details>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

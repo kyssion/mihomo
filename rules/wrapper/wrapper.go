@@ -40,6 +40,13 @@ func (r *RuleWrapper) MissAt() time.Time {
 	return r.missAt.Load()
 }
 
+func (r *RuleWrapper) ResetStats() {
+	r.hitCount.Store(0)
+	r.missCount.Store(0)
+	r.hitAt.Store(time.Unix(0, 0))
+	r.missAt.Store(time.Unix(0, 0))
+}
+
 func (r *RuleWrapper) Unwrap() C.Rule {
 	return r.Rule
 }

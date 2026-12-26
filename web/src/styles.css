@@ -1651,6 +1651,146 @@ input[type='checkbox'] {
   gap: 8px;
 }
 
+.test-settings-card {
+  background: var(--surface-2);
+}
+
+.test-settings-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(150px, 0.5fr) minmax(150px, 0.5fr);
+  gap: 12px;
+}
+
+.proxy-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.proxy-history-section h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.latency-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.latency-history-row {
+  display: grid;
+  grid-template-columns: 138px minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.latency-history-time {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.latency-history-bar-wrap {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.latency-history-bar {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.2s ease;
+}
+
+.delay-bg-good {
+  background: var(--green);
+}
+
+.delay-bg-medium {
+  background: var(--amber);
+}
+
+.delay-bg-bad {
+  background: var(--red);
+}
+
+.delay-bg-none {
+  background: var(--text-3);
+}
+
+.latency-extra-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.latency-extra-item {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.latency-extra-url {
+  font-size: 10px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.latency-extra-values {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.proxy-raw-details {
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+}
+
+.proxy-raw-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.proxy-raw-details .code-block {
+  margin-top: 8px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.modal-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 760px) {
+  .test-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .latency-history-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+
 .proxy-chip {
   display: flex;
   align-items: center;
@@ -2485,6 +2625,34 @@ input[type='checkbox'] {
   min-width: 0;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.log-fields {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.log-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+.log-field-key {
+  color: var(--cyan);
+}
+
+.log-field-value {
+  color: var(--text);
 }
 
 /* ---------- DNS ---------- */

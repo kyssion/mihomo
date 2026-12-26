@@ -147,6 +147,8 @@ type RuleWrapper interface {
 	MissCount() uint64
 	// MissAt for statistics
 	MissAt() time.Time
+	// ResetStats clears hit/miss statistics
+	ResetStats()
 
 	// Unwrap return Rule
 	Unwrap() Rule

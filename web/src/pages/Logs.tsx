@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, ScrollText, Search, Trash2 } from 'lucide-react';
+import { Download, Pause, Play, ScrollText, Search, Trash2 } from 'lucide-react';
 import { useWebSocket } from '../lib/hooks';
-import { classNames, formatTime, LOG_LEVEL_LABELS, LOG_LEVEL_ORDER } from '../lib/format';
+import { classNames, formatTime, LOG_LEVEL_LABELS } from '../lib/format';
 import { Badge, Card, EmptyState } from '../components/ui';
-import type { LogEntry } from '../types';
+import type { LogEntry, StructuredLogEntry } from '../types';
 
 const MAX_LOGS = 2000;
+
+function formatLogLine(entry: LogEntry): string {
+  const time = entry.timeText || (entry.time ? formatTime(new Date(entry.time)) : '--:--:--');
+  const level = (LOG_LEVEL_LABELS[entry.type] ?? entry.type).toUpperCase();
+  const fields = entry.fields?.length ? ' ' + entry.fields.map((field) => `${field.key}=${field.value}`).join(' ') : '';
+  return `${time} [${level}] ${entry.payload}${fields}`;
+}
 
 export function LogsPage() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -19,9 +26,16 @@ export function LogsPage() {
   autoScrollRef.current = autoScroll;
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const onData = useCallback((entry: LogEntry) => {
+  const onData = useCallback((entry: StructuredLogEntry) => {
     if (pausedRef.current) return;
-    const item: LogEntry = { ...entry, time: Date.now() };
+    const type = entry.level ?? 'info';
+    const item: LogEntry = {
+      type,
+      payload: entry.message ?? '',
+      time: Date.now(),
+      timeText: entry.time,
+      fields: entry.fields,
+    };
     setLogs((prev) => {
       const next = [...prev, item];
       if (next.length > MAX_LOGS) next.splice(0, next.length - MAX_LOGS);
@@ -29,24 +43,46 @@ export function LogsPage() {
     });
   }, []);
 
-  const status = useWebSocket<LogEntry>('/logs?level=debug', onData);
+  // The backend filters by level before sending logs; reconnect when level changes.
+  const status = useWebSocket<StructuredLogEntry>(
+    `/logs?level=${encodeURIComponent(level)}&format=structured`,
+    onData,
+  );
+
+  useEffect(() => {
+    setLogs([]);
+  }, [level]);
 
   const filtered = useMemo(() => {
-    const minLevel = LOG_LEVEL_ORDER[level] ?? 0;
     const keyword = search.trim().toLowerCase();
+    if (!keyword) return logs;
     return logs.filter((entry) => {
-      const entryLevel = LOG_LEVEL_ORDER[entry.type] ?? 1;
-      if (entryLevel < minLevel) return false;
-      if (keyword && !entry.payload.toLowerCase().includes(keyword)) return false;
-      return true;
+      if (entry.payload.toLowerCase().includes(keyword)) return true;
+      if (entry.fields?.some((field) => `${field.key}=${field.value}`.toLowerCase().includes(keyword))) return true;
+      return false;
     });
-  }, [logs, level, search]);
+  }, [logs, search]);
 
   useEffect(() => {
     if (!autoScroll || paused) return;
     const el = containerRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [filtered, autoScroll, paused]);
+
+  const exportLogs = () => {
+    if (filtered.length === 0) return;
+    const content = filtered.map(formatLogLine).join('\n') + '\n';
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    link.href = url;
+    link.download = `mihomo-logs-${stamp}.log`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   return (
     <div className="page-stack">
@@ -64,7 +100,7 @@ export function LogsPage() {
           </select>
           <div className="search-box">
             <Search size={16} />
-            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索日志内容…" />
+            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索日志内容或字段…" />
           </div>
         </div>
         <div className="toolbar-actions">
@@ -75,6 +111,10 @@ export function LogsPage() {
           <button type="button" className="btn btn-secondary" onClick={() => setPaused((v) => !v)}>
             {paused ? <Play size={15} /> : <Pause size={15} />}
             {paused ? '继续' : '暂停'}
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={exportLogs} disabled={filtered.length === 0}>
+            <Download size={15} />
+            导出
           </button>
           <button type="button" className="btn btn-secondary" onClick={() => setLogs([])} disabled={logs.length === 0}>
             <Trash2 size={15} />
@@ -90,6 +130,8 @@ export function LogsPage() {
             <span>内核日志</span>
           </div>
           <div className="log-head-meta">
+            <span>服务端级别 ≥ {level}</span>
+            <span>·</span>
             <span>缓存 {logs.length} 条</span>
             <span>·</span>
             <span>当前显示 {filtered.length} 条</span>
@@ -101,17 +143,32 @@ export function LogsPage() {
             <EmptyState
               icon={<ScrollText size={24} />}
               title={logs.length === 0 ? '等待日志输出…' : '没有符合筛选条件的日志'}
-              description={logs.length === 0 ? '内核产生日志时会实时显示在这里。' : '尝试调低日志级别或修改搜索关键词。'}
+              description={logs.length === 0 ? '内核产生日志时会实时显示在这里。' : '尝试修改搜索关键词或调整日志级别。'}
             />
           ) : (
             <div className="log-lines">
               {filtered.map((entry, index) => (
                 <div key={`${entry.time}-${index}`} className={classNames('log-line', `log-${entry.type}`)}>
-                  <span className="log-time">{entry.time ? formatTime(new Date(entry.time)) : '--:--:--'}</span>
+                  <span className="log-time">
+                    {entry.timeText ?? (entry.time ? formatTime(new Date(entry.time)) : '--:--:--')}
+                  </span>
                   <span className={classNames('log-level', `log-level-${entry.type}`)}>
                     {LOG_LEVEL_LABELS[entry.type] ?? entry.type.toUpperCase()}
                   </span>
-                  <span className="log-payload">{entry.payload}</span>
+                  <span className="log-payload">
+                    {entry.payload}
+                    {entry.fields && entry.fields.length > 0 && (
+                      <span className="log-fields">
+                        {entry.fields.map((field, fieldIndex) => (
+                          <span className="log-field" key={`${field.key}-${fieldIndex}`}>
+                            <span className="log-field-key">{field.key}</span>
+                            <span>=</span>
+                            <span className="log-field-value">{field.value}</span>
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </span>
                 </div>
               ))}
             </div>
