@@ -41,6 +41,7 @@ export default defineConfig({
     outDir: '../hub/route/webui/dist',
     emptyOutDir: true,
     sourcemap: false,
+    chunkSizeWarningLimit: 600,
   },
   server: {
     port: 5173,
