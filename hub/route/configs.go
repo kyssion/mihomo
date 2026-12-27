@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/metacubex/mihomo/component/process"
@@ -65,6 +66,47 @@ type configSchema struct {
 	TcpConcurrent     *bool                    `json:"tcp-concurrent"`
 	FindProcessMode   *process.FindProcessMode `json:"find-process-mode"`
 	InterfaceName     *string                  `json:"interface-name"`
+	GeoAutoUpdate     *bool                    `json:"geo-auto-update"`
+	GeoUpdateInterval *int                     `json:"geo-update-interval"`
+}
+
+func configPatchDetail(general *configSchema) string {
+	if general == nil {
+		return "更新通用配置"
+	}
+	changed := make([]string, 0)
+	add := func(name string, changedFlag bool) {
+		if changedFlag {
+			changed = append(changed, name)
+		}
+	}
+	add("port", general.Port != nil)
+	add("socks-port", general.SocksPort != nil)
+	add("redir-port", general.RedirPort != nil)
+	add("tproxy-port", general.TProxyPort != nil)
+	add("mixed-port", general.MixedPort != nil)
+	add("tun", general.Tun != nil)
+	add("tuic-server", general.TuicServer != nil)
+	add("ss-config", general.ShadowSocksConfig != nil)
+	add("vmess-config", general.VmessConfig != nil)
+	add("allow-lan", general.AllowLan != nil)
+	add("skip-auth-prefixes", general.SkipAuthPrefixes != nil)
+	add("lan-allowed-ips", general.LanAllowedIPs != nil)
+	add("lan-disallowed-ips", general.LanDisAllowedIPs != nil)
+	add("bind-address", general.BindAddress != nil)
+	add("mode", general.Mode != nil)
+	add("log-level", general.LogLevel != nil)
+	add("ipv6", general.IPv6 != nil)
+	add("sniffing", general.Sniffing != nil)
+	add("tcp-concurrent", general.TcpConcurrent != nil)
+	add("find-process-mode", general.FindProcessMode != nil)
+	add("interface-name", general.InterfaceName != nil)
+	add("geo-auto-update", general.GeoAutoUpdate != nil)
+	add("geo-update-interval", general.GeoUpdateInterval != nil)
+	if len(changed) == 0 {
+		return "更新通用配置"
+	}
+	return "修改字段: " + strings.Join(changed, ", ")
 }
 
 type tunSchema struct {
@@ -169,8 +211,10 @@ func resetConfigs(w http.ResponseWriter, r *http.Request) {
 	if err := m.ApplyActive(ctx); err != nil {
 		render.Status(r, http.StatusBadGateway)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源失败", err)
 		return
 	}
+	recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源", nil)
 	render.JSON(w, r, render.M{"status": "ok"})
 }
 
@@ -192,10 +236,12 @@ func updateProxyControl(w http.ResponseWriter, r *http.Request) {
 	if err := m.SetProxyEnabled(*req.Enabled); err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "proxy", "proxy.toggle", "runtime", fmt.Sprintf("切换代理状态为 enabled=%v 失败", *req.Enabled), err)
 		return
 	}
 	resp := proxyControlResponse()
 	resp["status"] = "ok"
+	recordAudit(r, "proxy", "proxy.toggle", "runtime", fmt.Sprintf("代理状态切换为 %s", map[bool]string{true: "运行中", false: "已暂停"}[*req.Enabled]), nil)
 	render.JSON(w, r, resp)
 }
 
@@ -478,6 +524,14 @@ func persistLocalOverrides(svc *config.ServiceConfig, patch *configSchema, effec
 		svc.Interface = ptr(*patch.InterfaceName)
 		svc.MarkOverride("interface-name")
 	}
+	if patch.GeoAutoUpdate != nil {
+		svc.GeoAutoUpdate = ptr(*patch.GeoAutoUpdate)
+		svc.MarkOverride("geo-auto-update")
+	}
+	if patch.GeoUpdateInterval != nil {
+		svc.GeoUpdateInterval = ptr(*patch.GeoUpdateInterval)
+		svc.MarkOverride("geo-update-interval")
+	}
 }
 
 func patchConfigs(w http.ResponseWriter, r *http.Request) {
@@ -485,8 +539,10 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &general); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "config", "config.patch", "runtime", "请求参数无效", err)
 		return
 	}
+	detail := configPatchDetail(general)
 
 	var applied *config.General
 	err := executor.PatchGeneral(func(current *config.General) {
@@ -553,6 +609,12 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		if general.InterfaceName != nil {
 			current.Interface = *general.InterfaceName
 		}
+		if general.GeoAutoUpdate != nil {
+			current.GeoAutoUpdate = *general.GeoAutoUpdate
+		}
+		if general.GeoUpdateInterval != nil {
+			current.GeoUpdateInterval = *general.GeoUpdateInterval
+		}
 		applied = current
 	})
 	if err == nil && applied != nil {
@@ -568,8 +630,10 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config", "config.patch", "runtime", detail, err)
 		return
 	}
+	recordAudit(r, "config", "config.patch", "runtime", detail, nil)
 
 	render.NoContent(w, r)
 }
@@ -663,10 +727,16 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config", "config.apply", "runtime", "应用临时 YAML 配置失败", err)
 		return
 	}
 
 	executor.ApplyConfig(cfg, force)
+	target := "temporary-yaml"
+	if req.Path != "" {
+		target = req.Path
+	}
+	recordAudit(r, "config", "config.apply", target, fmt.Sprintf("临时应用 Clash YAML（force=%v）", force), nil)
 	render.NoContent(w, r)
 }
 
@@ -676,8 +746,9 @@ func updateGeoDatabases(w http.ResponseWriter, r *http.Request) {
 		log.Errorln("[GEO] update GEO databases failed: %v", err)
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "maintenance", "maintenance.geo-update", "geo-databases", "更新 Geo 数据库失败", err)
 		return
 	}
-
+	recordAudit(r, "maintenance", "maintenance.geo-update", "geo-databases", "更新 Geo 数据库", nil)
 	render.NoContent(w, r)
 }

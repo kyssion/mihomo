@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   CheckCircle2,
   Database,
+  Download,
   Globe2,
+  Lock,
   Network,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { usePoll } from '../lib/hooks';
 import { classNames, formatBytes, formatDateTime, formatRelative } from '../lib/format';
 import { useApp } from '../context/AppContext';
@@ -35,9 +37,24 @@ function severityTone(severity: string): 'danger' | 'warning' | 'info' {
   return 'info';
 }
 
+function securityTone(level: string | undefined): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (level === 'ok') return 'success';
+  if (level === 'warning') return 'warning';
+  if (level === 'error') return 'danger';
+  return 'neutral';
+}
+
+function securityLabel(level: string | undefined): string {
+  if (level === 'ok') return '安全';
+  if (level === 'warning') return '有风险提示';
+  if (level === 'error') return '高风险';
+  return '未知';
+}
+
 export function DiagnosticsPage() {
   const { toast } = useApp();
   const [updatingGeo, setUpdatingGeo] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const poll = usePoll<HealthReport>(() => api.get<HealthReport>('/configs/health'), 10000);
   const health = poll.data;
   const summary = health?.summary;
@@ -46,6 +63,7 @@ export function DiagnosticsPage() {
   const geoFiles = health?.geoFiles ?? [];
   const ruleChecks = health?.ruleChecks;
   const network = health?.network;
+  const security = health?.security;
 
   const updateGeo = async () => {
     setUpdatingGeo(true);
@@ -57,6 +75,18 @@ export function DiagnosticsPage() {
       toast((err as Error).message || 'Geo 数据库更新失败', 'error');
     } finally {
       setUpdatingGeo(false);
+    }
+  };
+
+  const exportDiagnostics = async () => {
+    setExporting(true);
+    try {
+      const filename = await downloadFile('/diagnostics/export', 'mihomo-diagnostics.json');
+      toast(`诊断信息包已导出：${filename}`, 'success');
+    } catch (err) {
+      toast((err as Error).message || '导出诊断信息包失败', 'error');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -75,15 +105,26 @@ export function DiagnosticsPage() {
             : '聚合配置源、Provider、规则引用、监听端口、TUN、DNS 与 Geo 数据检查'
         }
         actions={
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={poll.refreshing}
-            onClick={() => poll.refresh()}
-          >
-            {poll.refreshing ? <Spinner size={14} /> : <RefreshCw size={14} />}
-            重新体检
-          </button>
+          <div className="card-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={poll.refreshing}
+              onClick={() => poll.refresh()}
+            >
+              {poll.refreshing ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              重新体检
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={exporting}
+              onClick={() => void exportDiagnostics()}
+            >
+              {exporting ? <Spinner size={14} /> : <Download size={14} />}
+              导出诊断信息包
+            </button>
+          </div>
         }
       >
         {poll.loading && !health ? (
@@ -181,6 +222,73 @@ export function DiagnosticsPage() {
               </div>
             ))}
           </div>
+        )}
+      </Card>
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <Lock size={17} /> 安全与访问控制
+            <Badge tone={securityTone(security?.riskLevel)}>{securityLabel(security?.riskLevel)}</Badge>
+          </span>
+        }
+        subtitle="检查控制面监听地址暴露风险与 API 密钥状态；修改服务配置后请根据提示重新认证"
+        actions={
+          <a className="btn btn-ghost btn-sm" href="#/sources">
+            管理服务配置
+          </a>
+        }
+      >
+        {security ? (
+          <>
+            <div className="security-overview">
+              <span className="muted">
+                API 密钥 (secret)：{security.secretSet ? '已设置' : '未设置'}
+              </span>
+              <span className="muted">
+                控制面外网/局域网暴露：{security.exposed ? '存在' : '未发现（仅本机回环）'}
+              </span>
+            </div>
+            {(security.checks ?? []).length === 0 ? (
+              <div className="muted">当前未启用 HTTP/TLS/Unix/Pipe 控制面监听。</div>
+            ) : (
+              <div className="security-check-list">
+                {(security.checks ?? []).map((check, index) => (
+                  <div className="security-check-row" key={`${check.name}-${index}`}>
+                    <div className="security-check-main">
+                      <strong>{check.name}</strong>
+                      <span className="mono muted ellipsis" title={check.address}>
+                        {check.address}
+                      </span>
+                    </div>
+                    <div className="flag-row">
+                      <Badge tone={check.exposed ? (check.secretSet ? 'warning' : 'danger') : 'success'}>
+                        {check.exposed ? '对外暴露' : check.loopback ? '仅本机回环' : '内部'}
+                      </Badge>
+                      <Badge tone={check.secretSet ? 'success' : 'danger'}>
+                        {check.secretSet ? '已设置密钥' : '未设置密钥'}
+                      </Badge>
+                      {check.risk && (
+                        <Badge tone={check.risk === 'error' ? 'danger' : 'warning'}>
+                          {check.risk === 'error' ? '高风险' : '风险提示'}
+                        </Badge>
+                      )}
+                    </div>
+                    {check.message && <div className="security-check-message muted">{check.message}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {(security.recommendations ?? []).length > 0 && (
+              <ul className="security-recommendations">
+                {(security.recommendations ?? []).map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : (
+          <span className="muted">暂无安全检查数据</span>
         )}
       </Card>
 
@@ -353,8 +461,12 @@ export function DiagnosticsPage() {
             title={
               <span className="title-with-icon">
                 <Database size={17} /> Geo 数据文件
+                <Badge tone={summary?.geoAutoUpdate ? 'success' : 'neutral'}>
+                  {summary?.geoAutoUpdate ? `自动更新 · 每 ${summary.geoUpdateInterval || 24} 小时` : '自动更新关闭'}
+                </Badge>
               </span>
             }
+            subtitle="自动更新任务在下次内核启动时注册，可在概览或高级配置中调整开关与间隔"
             actions={
               <button
                 type="button"

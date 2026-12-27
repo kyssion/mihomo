@@ -21,7 +21,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, setSecret } from '../lib/api';
 import { usePoll } from '../lib/hooks';
 import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
@@ -33,6 +33,7 @@ import type {
   ConfigSource,
   ServiceConfigInfo,
   ServiceResponse,
+  ServiceUpdateResponse,
   SourceContentResponse,
   SourceStatus,
   SourceTestResponse,
@@ -140,6 +141,23 @@ function shortHash(hash: string | undefined): string {
   return hash.length > 12 ? `${hash.slice(0, 12)}…` : hash;
 }
 
+function controlAddressExposed(address: string | undefined): boolean {
+  const raw = (address ?? '').trim();
+  if (!raw) return false;
+  let host = raw.replace(/^https?:\/\//i, '');
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    host = end > 0 ? host.slice(0, end + 1) : host;
+  } else if (host.includes(':')) {
+    host = host.slice(0, host.lastIndexOf(':'));
+  }
+  host = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || host === '*' || host === '0.0.0.0' || host === '::') return true;
+  if (host === 'localhost' || host === '::1') return false;
+  if (/^127\./.test(host) || host.startsWith('::ffff:127.')) return false;
+  return true;
+}
+
 function serviceFormFrom(service: ServiceConfigInfo): ServiceForm {
   return {
     externalController: service['external-controller'] ?? '',
@@ -168,6 +186,8 @@ function serviceFormFrom(service: ServiceConfigInfo): ServiceForm {
 
 export function SourcesPage() {
   const { toast, refreshConfig } = useApp();
+  const [reauthPrompt, setReauthPrompt] = useState<{ applied: boolean } | null>(null);
+  const [reauthBusy, setReauthBusy] = useState(false);
   const poll = usePoll<ServiceResponse>(() => api.get<ServiceResponse>('/service'), 5000);
   const data = poll.data;
   const sources = data?.sources ?? [];
@@ -498,9 +518,10 @@ export function SourcesPage() {
   const saveService = async (event: FormEvent) => {
     event.preventDefault();
     const routingMark = Number.parseInt(serviceForm.externalControllerRoutingMark, 10);
+    const oldSecret = data?.service?.secret ?? '';
     setBusy('save-service');
     try {
-      await api.put('/service', {
+      const res = await api.put<ServiceUpdateResponse>('/service', {
         'external-controller': serviceForm.externalController.trim(),
         'external-controller-tls': serviceForm.externalControllerTLS.trim(),
         'external-controller-unix': serviceForm.externalControllerUnix.trim(),
@@ -524,13 +545,61 @@ export function SourcesPage() {
           'custom-certifactes': splitLines(serviceForm.tlsCustomTrust),
         },
       });
-      toast('服务配置已保存，控制面监听/密钥/前端/TLS 变更需重启内核后生效', 'success');
       setServiceModalOpen(false);
+      if (res['secret-changed'] && res['reauth-required']) {
+        if (res['secret-applied']) {
+          // The control plane already accepts only the new secret. Force an
+          // immediate re-auth instead of waiting for the next poll to fail.
+          try {
+            sessionStorage.setItem('mihomo.authNotice', 'API 密钥已变更，旧密钥已失效，请使用新密钥重新认证。');
+          } catch {
+            // ignore storage errors
+          }
+          setSecret('');
+          setReauthPrompt(null);
+          window.dispatchEvent(new Event('mihomo-unauthorized'));
+          return;
+        }
+        setReauthPrompt({ applied: false });
+        return;
+      }
       poll.refresh();
+      if (res['secret-changed'] && oldSecret && !serviceForm.secret) {
+        setSecret('');
+        toast('API 密钥已清除，控制面认证已关闭；请确认控制面仅监听本机回环地址', 'info');
+        return;
+      }
+      toast('服务配置已保存，控制面监听/前端/TLS 等变更需重启内核后生效', 'success');
     } catch (err) {
       toast((err as Error).message || '保存服务配置失败', 'error');
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handleReauth = async () => {
+    if (!reauthPrompt) return;
+    if (reauthPrompt.applied) {
+      sessionStorage.setItem('mihomo.authNotice', 'API 密钥已变更，旧密钥已失效，请使用新密钥重新认证。');
+      setSecret('');
+      setReauthPrompt(null);
+      window.dispatchEvent(new Event('mihomo-unauthorized'));
+      return;
+    }
+    setReauthBusy(true);
+    try {
+      await api.post('/restart');
+      toast('已发送重启指令，重启完成后将进入重新认证页面', 'info');
+      window.setTimeout(() => {
+        sessionStorage.setItem('mihomo.authNotice', '内核已重启，请使用新的 API 密钥重新认证。');
+        setSecret('');
+        setReauthPrompt(null);
+        setReauthBusy(false);
+        window.dispatchEvent(new Event('mihomo-unauthorized'));
+      }, 1500);
+    } catch (err) {
+      setReauthBusy(false);
+      toast((err as Error).message || '重启内核失败', 'error');
     }
   };
 
@@ -548,6 +617,13 @@ export function SourcesPage() {
   };
 
   const service = data?.service;
+  const exposedControlAddresses = service
+    ? [service['external-controller'], service['external-controller-tls']].filter(
+        (address): address is string => !!address && controlAddressExposed(address),
+      )
+    : [];
+  const secretMissing = service ? !service.secret : false;
+  const controlEnabled = !!(service?.['external-controller'] || service?.['external-controller-tls']);
 
   const openServiceModal = () => {
     if (service) {
@@ -638,10 +714,36 @@ export function SourcesPage() {
         <div className="hint-line">
           <AlertTriangle size={14} />
           <span>
-            远程 Clash 订阅 YAML 中的 external-controller、secret、external-ui、TLS 等服务级字段会被忽略。修改控制面地址、密钥或前端地址后请重启内核生效。
+            远程 Clash 订阅 YAML 中的 external-controller、secret、external-ui、TLS 等服务级字段会被忽略。修改控制面地址或前端/TLS 地址后请重启内核生效；修改 API 密钥后需要重新认证。
             {data?.explicit && ' 当前通过 -f/-config 启动，命令行配置优先且远程自动刷新已暂停。'}
           </span>
         </div>
+        {exposedControlAddresses.length > 0 && (
+          <div className="security-alert">
+            <AlertTriangle size={17} />
+            <div>
+              <strong>
+                控制面监听地址暴露风险{secretMissing ? '（且未设置 API 密钥）' : ''}
+              </strong>
+              <p>
+                检测到控制面监听在非回环地址 <code className="mono">{exposedControlAddresses.join(', ')}</code>，可被局域网或公网访问。
+                {secretMissing
+                  ? ' 当前 secret 为空，任何能访问该地址的客户端都可直接控制内核，存在严重未授权访问风险。'
+                  : ' 请确认防火墙已限制来源并配置强 API 密钥。'}
+                建议改为仅监听 <code className="mono">127.0.0.1</code> 或 <code className="mono">[::1]</code>。
+              </p>
+              <a className="link-btn" href="#/diagnostics">
+                查看安全体检 →
+              </a>
+            </div>
+          </div>
+        )}
+        {exposedControlAddresses.length === 0 && controlEnabled && secretMissing && (
+          <div className="security-banner-soft">
+            <AlertTriangle size={14} />
+            <span>当前控制面仅监听本机回环地址，但仍建议设置 API 密钥（secret）以限制本机其他应用直接访问控制面 API。</span>
+          </div>
+        )}
       </Card>
 
       <Card
@@ -1433,7 +1535,7 @@ export function SourcesPage() {
               </Field>
             </div>
           </div>
-          <Field label="API 密钥 (secret)" hint="修改后需重启内核生效，重启后需使用新密钥登录">
+          <Field label="API 密钥 (secret)" hint="修改后立即生效并强制重新认证；设置为空会关闭控制面认证，请确保仅监听本机地址">
             <input
               className="input"
               type="password"
@@ -1475,6 +1577,53 @@ export function SourcesPage() {
             />
           </Field>
         </form>
+      </Modal>
+
+      <Modal
+        open={reauthPrompt !== null}
+        title="API 密钥已变更，需要重新认证"
+        onClose={() => {
+          if (!reauthPrompt?.applied && !reauthBusy) setReauthPrompt(null);
+        }}
+        footer={
+          <>
+            {reauthPrompt && !reauthPrompt.applied && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={reauthBusy}
+                onClick={() => setReauthPrompt(null)}
+              >
+                稍后手动重启
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={reauthBusy}
+              onClick={() => void handleReauth()}
+            >
+              {reauthBusy ? <Spinner size={14} /> : <ShieldCheck size={14} />}
+              {reauthPrompt?.applied ? '清除旧密钥并重新认证' : '立即重启并重新认证'}
+            </button>
+          </>
+        }
+      >
+        {reauthPrompt?.applied ? (
+          <div className="modal-text">
+            <p>
+              新的 API 密钥已保存并立即生效，旧密钥与当前会话已失效。为防止旧密钥继续留在浏览器中，必须清除本地保存的密钥并使用新密钥重新登录。
+            </p>
+            <p className="muted">控制面监听地址或 TLS 等其他服务配置变更仍需重启内核后生效。</p>
+          </div>
+        ) : (
+          <div className="modal-text">
+            <p>
+              新的 API 密钥已写入 service.yaml。由于控制面启动时未启用认证，新密钥需要重启内核后才会生效；重启后必须使用新密钥重新认证。
+            </p>
+            <p className="muted">可以点击「立即重启并重新认证」自动重启并进入登录页，或稍后手动重启内核并重新登录。</p>
+          </div>
+        )}
       </Modal>
     </div>
   );

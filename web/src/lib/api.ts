@@ -104,6 +104,40 @@ export const api = {
   delete: withBody('DELETE'),
 };
 
+export async function downloadFile(path: string, fallbackName: string): Promise<string> {
+  const headers = new Headers();
+  if (secret) {
+    headers.set('Authorization', `Bearer ${secret}`);
+  }
+  let res: Response;
+  try {
+    res = await fetch(path, { headers });
+  } catch (err) {
+    throw new ApiError(`无法连接到内核 API: ${(err as Error).message}`, 0);
+  }
+  if (res.status === 401) {
+    notifyUnauthorized();
+    throw new ApiError('Unauthorized', 401);
+  }
+  if (!res.ok) {
+    throw new ApiError((await readErrorMessage(res)) || `${res.status} ${res.statusText}`, res.status);
+  }
+  const blob = await res.blob();
+  let filename = fallbackName;
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  if (match?.[1]) filename = match[1];
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
 export function buildWsUrl(path: string): string {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = new URL(path, `${scheme}//${location.host}`);

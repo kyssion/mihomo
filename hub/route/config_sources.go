@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -340,6 +341,7 @@ func patchServiceConfigOverrides(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &update); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "service", "service.overrides.update", "service.yaml", "请求参数无效", err)
 		return
 	}
 	apply := true
@@ -358,7 +360,12 @@ func patchServiceConfigOverrides(w http.ResponseWriter, r *http.Request) {
 	if err := updateServiceOverrides(svc, &update); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "service", "service.overrides.update", "service.yaml", "更新本地覆盖配置失败", err)
 		return
+	}
+	detail := "更新本地覆盖配置"
+	if len(update.Reset) > 0 {
+		detail = "重置覆盖项: " + strings.Join(update.Reset, ", ")
 	}
 	if err := m.UpdateServiceConfigAndApply(r.Context(), svc, apply); err != nil {
 		status := http.StatusBadRequest
@@ -367,12 +374,43 @@ func patchServiceConfigOverrides(w http.ResponseWriter, r *http.Request) {
 		}
 		render.Status(r, status)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "service", "service.overrides.update", "service.yaml", detail, err)
 		return
 	}
+	recordAudit(r, "service", "service.overrides.update", "service.yaml", detail, nil)
 	render.JSON(w, r, render.M{
 		"status":  "ok",
 		"applied": apply,
 	})
+}
+
+func serviceUpdateDetail(oldSvc, newSvc *config.ServiceConfig) string {
+	if oldSvc == nil || newSvc == nil {
+		return "初始化服务配置"
+	}
+	changed := make([]string, 0)
+	add := func(name string, differs bool) {
+		if differs {
+			changed = append(changed, name)
+		}
+	}
+	add("external-controller", oldSvc.ExternalController != newSvc.ExternalController)
+	add("external-controller-routing-mark", oldSvc.ExternalControllerRoutingMark != newSvc.ExternalControllerRoutingMark)
+	add("external-controller-pipe", oldSvc.ExternalControllerPipe != newSvc.ExternalControllerPipe)
+	add("external-controller-unix", oldSvc.ExternalControllerUnix != newSvc.ExternalControllerUnix)
+	add("external-controller-tls", oldSvc.ExternalControllerTLS != newSvc.ExternalControllerTLS)
+	add("external-controller-cors", !reflect.DeepEqual(oldSvc.ExternalControllerCors, newSvc.ExternalControllerCors))
+	add("external-ui", oldSvc.ExternalUI != newSvc.ExternalUI)
+	add("external-ui-url", oldSvc.ExternalUIURL != newSvc.ExternalUIURL)
+	add("external-ui-name", oldSvc.ExternalUIName != newSvc.ExternalUIName)
+	add("external-doh-server", oldSvc.ExternalDohServer != newSvc.ExternalDohServer)
+	add("secret", oldSvc.Secret != newSvc.Secret)
+	add("tls", !reflect.DeepEqual(oldSvc.TLS, newSvc.TLS))
+	add("proxy-enabled", oldSvc.ProxyEnabled != newSvc.ProxyEnabled)
+	if len(changed) == 0 {
+		return "无控制面字段变更"
+	}
+	return "修改字段: " + strings.Join(changed, ", ")
 }
 
 func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
@@ -386,12 +424,19 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &update); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "service", "service.update", "service.yaml", "请求参数无效", err)
 		return
+	}
+	oldSvc := m.Service()
+	oldSecret := ""
+	if oldSvc != nil {
+		oldSecret = oldSvc.Secret
 	}
 	svc, err := m.CloneService()
 	if err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "service", "service.update", "service.yaml", "克隆服务配置失败", err)
 		return
 	}
 	if update.ExternalController != nil {
@@ -430,15 +475,31 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 	if update.TLS != nil {
 		svc.TLS = *update.TLS
 	}
+	detail := serviceUpdateDetail(oldSvc, svc)
 	apply := !m.IsExplicit()
 	if err := m.UpdateServiceConfigAndApply(r.Context(), svc, apply); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "service", "service.update", "service.yaml", detail, err)
 		return
 	}
+	secretChanged := svc.Secret != oldSecret
+	secretApplied := false
+	if secretChanged && oldSecret != "" {
+		// Existing authenticated control-plane routers are attached to the
+		// runtime holder; apply the new secret immediately. When the process
+		// started without a secret, the router has no auth middleware and the
+		// change takes effect after restart.
+		setRuntimeSecret(svc.Secret)
+		secretApplied = true
+	}
+	recordAudit(r, "service", "service.update", "service.yaml", detail, nil)
 	render.JSON(w, r, render.M{
 		"status":           "ok",
 		"restart-required": true,
+		"secret-changed":   secretChanged,
+		"secret-applied":   secretApplied,
+		"reauth-required":  secretChanged && svc.Secret != "",
 	})
 }
 
@@ -482,20 +543,25 @@ func updateConfigSource(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &src); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "config-source", "config-source.update", name, "请求参数无效", err)
 		return
 	}
 	src.Name = name
 	if err := m.UpdateSource(src); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.update", name, "更新配置源失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.update", name, "类型: "+src.Type, nil)
 	if r.URL.Query().Get("activate") == "true" {
 		if err := m.ActivateSource(r.Context(), name); err != nil {
 			render.Status(r, http.StatusBadGateway)
 			render.JSON(w, r, newError(err.Error()))
+			recordAudit(r, "config-source", "config-source.activate", name, "保存配置源并激活失败", err)
 			return
 		}
+		recordAudit(r, "config-source", "config-source.activate", name, "保存配置源并激活", nil)
 	}
 	render.JSON(w, r, render.M{"status": "ok"})
 }
@@ -507,11 +573,14 @@ func deleteConfigSource(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError("config manager is not initialized"))
 		return
 	}
-	if err := m.DeleteSource(getSourceName(r)); err != nil {
+	name := getSourceName(r)
+	if err := m.DeleteSource(name); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.delete", name, "删除配置源失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.delete", name, "删除配置源", nil)
 	render.NoContent(w, r)
 }
 
@@ -526,8 +595,10 @@ func activateConfigSource(w http.ResponseWriter, r *http.Request) {
 	if err := m.ActivateSource(r.Context(), name); err != nil {
 		render.Status(r, http.StatusBadGateway)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.activate", name, "切换配置源失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.activate", name, "切换为当前生效配置源", nil)
 	render.JSON(w, r, render.M{"status": "ok", "active": name})
 }
 
@@ -547,8 +618,10 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 	if err := m.RefreshSource(ctx, name); err != nil {
 		render.Status(r, http.StatusBadGateway)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源", nil)
 	render.JSON(w, r, render.M{"status": "ok", "source": name})
 }
 
@@ -586,6 +659,7 @@ func updateConfigSourceContent(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &req); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "config-source", "config-source.content.update", getSourceName(r), "请求参数无效", err)
 		return
 	}
 	apply := true
@@ -595,12 +669,15 @@ func updateConfigSourceContent(w http.ResponseWriter, r *http.Request) {
 	if query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("apply"))); query != "" {
 		apply = query != "false" && query != "0"
 	}
-	info, applied, err := m.WriteSourceContent(r.Context(), getSourceName(r), req.Content, apply)
+	name := getSourceName(r)
+	info, applied, err := m.WriteSourceContent(r.Context(), name, req.Content, apply)
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.content.update", name, "保存配置源内容失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.content.update", name, fmt.Sprintf("保存配置内容并%s应用", map[bool]string{true: "", false: "暂不"}[applied]), nil)
 	render.JSON(w, r, render.M{
 		"status":  "ok",
 		"applied": applied,
@@ -619,6 +696,7 @@ func testConfigSource(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &src); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "config-source", "config-source.test", src.Name, "请求参数无效", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
@@ -627,8 +705,10 @@ func testConfigSource(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.test", src.Name, "测试配置源失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.test", src.Name, "测试并校验配置源成功", nil)
 	render.JSON(w, r, result)
 }
 
@@ -651,7 +731,9 @@ func renameConfigSource(w http.ResponseWriter, r *http.Request) {
 	if err := m.RenameSource(oldName, req.NewName); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config-source", "config-source.rename", oldName, "重命名失败", err)
 		return
 	}
+	recordAudit(r, "config-source", "config-source.rename", oldName, "重命名为: "+strings.TrimSpace(req.NewName), nil)
 	render.JSON(w, r, render.M{"status": "ok", "name": strings.TrimSpace(req.NewName)})
 }

@@ -2,6 +2,7 @@ package route
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/hub/configmanager"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/hub/redact"
 	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
@@ -165,6 +167,12 @@ type ConfigSummary struct {
 	ActiveConfigSource  string `json:"activeConfigSource,omitempty"`
 	CurrentConfigSource string `json:"currentConfigSource,omitempty"`
 	ProxyPaused         bool   `json:"proxyPaused"`
+	SecretSet           bool   `json:"secretSet"`
+	ControlExposed      bool   `json:"controlExposed"`
+	GeoAutoUpdate       bool   `json:"geoAutoUpdate"`
+	GeoUpdateInterval   int    `json:"geoUpdateInterval"`
+	ExternalUI          string `json:"externalUI,omitempty"`
+	ExternalUIURL       string `json:"externalUIURL,omitempty"`
 }
 
 func buildConfigSummary() ConfigSummary {
@@ -197,8 +205,24 @@ func buildConfigSummary() ConfigSummary {
 		if svc := m.Service(); svc != nil {
 			summary.ConfigSourceCount = len(svc.ConfigSources)
 			summary.ActiveConfigSource = svc.ActiveConfigSource
+			summary.ExternalUI = svc.ExternalUI
+			summary.ExternalUIURL = redact.URL(svc.ExternalUIURL)
 		}
 		summary.CurrentConfigSource = m.CurrentSource()
+		if raw := m.EffectiveRaw(); raw != nil {
+			summary.SecretSet = raw.Secret != ""
+			exposed, _ := controlEndpointExposure(raw.ExternalController)
+			tlsExposed, _ := controlEndpointExposure(raw.ExternalControllerTLS)
+			summary.ControlExposed = exposed || tlsExposed
+			summary.GeoAutoUpdate = raw.GeoAutoUpdate
+			summary.GeoUpdateInterval = raw.GeoUpdateInterval
+		} else if svc := m.Service(); svc != nil {
+			summary.SecretSet = svc.Secret != ""
+			summary.GeoAutoUpdate = svc.GeoAutoUpdate != nil && *svc.GeoAutoUpdate
+			if svc.GeoUpdateInterval != nil {
+				summary.GeoUpdateInterval = *svc.GeoUpdateInterval
+			}
+		}
 	}
 	return summary
 }
@@ -254,6 +278,54 @@ type RuleCheckDiagnostics struct {
 	MissingTargets   []string `json:"missingTargets"`
 }
 
+type SecurityCheck struct {
+	Name      string `json:"name"`
+	Address   string `json:"address"`
+	Enabled   bool   `json:"enabled"`
+	Exposed   bool   `json:"exposed"`
+	Loopback  bool   `json:"loopback"`
+	SecretSet bool   `json:"secretSet"`
+	Risk      string `json:"risk,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+type SecurityDiagnostics struct {
+	SecretSet       bool            `json:"secretSet"`
+	Exposed         bool            `json:"exposed"`
+	RiskLevel       string          `json:"riskLevel"`
+	Checks          []SecurityCheck `json:"checks"`
+	Recommendations []string        `json:"recommendations,omitempty"`
+}
+
+func controlEndpointExposure(address string) (exposed bool, loopback bool) {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return false, false
+	}
+	address = strings.TrimPrefix(strings.TrimPrefix(address, "http://"), "https://")
+	host := address
+	if parsedHost, _, err := net.SplitHostPort(address); err == nil {
+		host = parsedHost
+	} else if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+		host = strings.TrimPrefix(strings.TrimSuffix(address, "]"), "[")
+	}
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	switch strings.ToLower(host) {
+	case "", "*", "0.0.0.0", "::":
+		return true, false
+	case "localhost":
+		return false, true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() {
+			return false, true
+		}
+		return true, false
+	}
+	// Hostnames other than localhost may resolve to non-loopback addresses.
+	return true, false
+}
+
 type HealthReport struct {
 	Status    string               `json:"status"`
 	CheckedAt time.Time            `json:"checkedAt"`
@@ -262,6 +334,7 @@ type HealthReport struct {
 	Network   NetworkDiagnostics   `json:"network"`
 	GeoFiles  []GeoFileStatus      `json:"geoFiles"`
 	RuleCheck RuleCheckDiagnostics `json:"ruleChecks"`
+	Security  SecurityDiagnostics  `json:"security"`
 }
 
 func portBindAddress(raw *config.RawConfig) string {
@@ -505,6 +578,100 @@ func buildHealthReport() HealthReport {
 		addWarning("warning", "dns", "DNS 解析器未初始化",
 			"DNS 已在配置中启用，但当前解析器未就绪，请检查 DNS 配置或查看日志", "dns", "#/dns", nil)
 	}
+
+	// Security diagnostics: control plane exposure and API authentication.
+	controlAddr := raw.ExternalController
+	controlTLSAddr := raw.ExternalControllerTLS
+	controlUnix := raw.ExternalControllerUnix
+	controlPipe := raw.ExternalControllerPipe
+	secret := raw.Secret
+	if manager != nil {
+		if svc := manager.Service(); svc != nil {
+			controlAddr = svc.ExternalController
+			controlTLSAddr = svc.ExternalControllerTLS
+			controlUnix = svc.ExternalControllerUnix
+			controlPipe = svc.ExternalControllerPipe
+			secret = svc.Secret
+		}
+	}
+	security := SecurityDiagnostics{
+		SecretSet:       secret != "",
+		RiskLevel:       "ok",
+		Checks:          make([]SecurityCheck, 0),
+		Recommendations: make([]string, 0),
+	}
+	appendControlCheck := func(name, address string) {
+		address = strings.TrimSpace(address)
+		if address == "" {
+			return
+		}
+		exposed, loopback := controlEndpointExposure(address)
+		check := SecurityCheck{
+			Name:      name,
+			Address:   address,
+			Enabled:   true,
+			Exposed:   exposed,
+			Loopback:  loopback,
+			SecretSet: security.SecretSet,
+		}
+		if exposed {
+			security.Exposed = true
+			if !security.SecretSet {
+				check.Risk = "error"
+				check.Message = "监听非回环地址且未设置 API 密钥"
+				if security.RiskLevel != "error" {
+					security.RiskLevel = "error"
+				}
+				addWarning("error", "security", "控制面监听地址对外暴露且未设置 API 密钥",
+					fmt.Sprintf("控制面 %s 监听在 %s，可被局域网或公网访问且 secret 为空，请改为仅监听 127.0.0.1 或设置强 API 密钥", name, address),
+					name, "#/sources", nil)
+			} else {
+				check.Risk = "warning"
+				check.Message = "监听非回环地址，请确认防火墙与强 API 密钥"
+				if security.RiskLevel == "ok" {
+					security.RiskLevel = "warning"
+				}
+				addWarning("warning", "security", "控制面监听地址对外暴露",
+					fmt.Sprintf("控制面 %s 监听在 %s（非回环地址），请确保防火墙已限制访问并配置强 API 密钥，或改为仅监听 127.0.0.1", name, address),
+					name, "#/sources", nil)
+			}
+		} else {
+			check.Message = "仅本机回环地址可访问"
+		}
+		security.Checks = append(security.Checks, check)
+	}
+	appendControlCheck("HTTP 控制面", controlAddr)
+	appendControlCheck("TLS 控制面", controlTLSAddr)
+	if strings.TrimSpace(controlUnix) != "" {
+		security.Checks = append(security.Checks, SecurityCheck{
+			Name:      "Unix Socket",
+			Address:   controlUnix,
+			Enabled:   true,
+			Loopback:  true,
+			SecretSet: security.SecretSet,
+			Message:   "仅本机 Unix Socket 可访问",
+		})
+	}
+	if strings.TrimSpace(controlPipe) != "" {
+		security.Checks = append(security.Checks, SecurityCheck{
+			Name:      "Named Pipe",
+			Address:   controlPipe,
+			Enabled:   true,
+			Loopback:  true,
+			SecretSet: security.SecretSet,
+			Message:   "仅本机命名管道可访问",
+		})
+	}
+	if security.Exposed {
+		security.Recommendations = append(security.Recommendations, "将 external-controller / external-controller-tls 限制为 127.0.0.1 或 [::1]，仅在本机管理")
+	}
+	if !security.SecretSet {
+		security.Recommendations = append(security.Recommendations, "设置强 API 密钥（secret），保护控制面 API 不被未授权访问")
+	}
+	if len(security.Recommendations) == 0 && len(security.Checks) > 0 {
+		security.Recommendations = append(security.Recommendations, "当前控制面仅监听本机回环地址且 API 密钥已设置，安全配置良好")
+	}
+	report.Security = security
 
 	report.Network = network
 	for _, warning := range report.Warnings {

@@ -375,6 +375,61 @@ export interface ConfigSummary {
   activeConfigSource?: string;
   currentConfigSource?: string;
   proxyPaused: boolean;
+  secretSet?: boolean;
+  controlExposed?: boolean;
+  geoAutoUpdate?: boolean;
+  geoUpdateInterval?: number;
+  externalUI?: string;
+  externalUIURL?: string;
+}
+
+export interface SecurityCheck {
+  name: string;
+  address: string;
+  enabled: boolean;
+  exposed: boolean;
+  loopback: boolean;
+  secretSet: boolean;
+  risk?: 'error' | 'warning' | string;
+  message?: string;
+}
+
+export interface SecurityDiagnostics {
+  secretSet: boolean;
+  exposed: boolean;
+  riskLevel: 'ok' | 'warning' | 'error' | string;
+  checks: SecurityCheck[] | null;
+  recommendations?: string[] | null;
+}
+
+export interface AuditEntry {
+  id: number;
+  time: string;
+  category: string;
+  action: string;
+  method?: string;
+  path?: string;
+  target?: string;
+  detail?: string;
+  result: 'ok' | 'error' | string;
+  error?: string;
+  remoteAddr?: string;
+  durationMs?: number;
+}
+
+export interface AuditResponse {
+  entries: AuditEntry[] | null;
+  total: number;
+  limit: number;
+  persisted: boolean;
+}
+
+export interface ServiceUpdateResponse {
+  status: string;
+  'restart-required': boolean;
+  'secret-changed'?: boolean;
+  'secret-applied'?: boolean;
+  'reauth-required'?: boolean;
 }
 
 export interface PortStatus {
@@ -430,6 +485,7 @@ export interface HealthReport {
   network: NetworkDiagnostics;
   geoFiles: GeoFileStatus[] | null;
   ruleChecks?: RuleCheckDiagnostics;
+  security?: SecurityDiagnostics;
 }
 
 export interface TopStat {

@@ -4929,3 +4929,234 @@ button.dns-history-row:hover {
     justify-content: flex-start;
   }
 }
+
+/* ---------- Phase 5: operations, security, audit ---------- */
+
+.security-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--red-soft) 60%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.security-alert > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.security-alert strong {
+  display: block;
+  font-size: 13px;
+}
+
+.security-alert p {
+  margin: 4px 0 6px;
+  color: var(--text-2);
+}
+
+.security-alert code,
+.security-banner-soft code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.security-banner-soft {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.security-banner-soft svg {
+  flex: 0 0 auto;
+  color: var(--amber);
+  margin-top: 2px;
+}
+
+.security-overview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+.security-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.security-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.security-check-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.security-check-main .mono {
+  font-size: 11px;
+}
+
+.security-check-message {
+  flex-basis: 100%;
+  font-size: 11px;
+}
+
+.security-recommendations {
+  margin: 10px 0 0;
+  padding: 9px 12px 9px 28px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.7;
+}
+
+.audit-table td,
+.audit-table th {
+  vertical-align: top;
+}
+
+.audit-time {
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.audit-action {
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.audit-detail {
+  max-width: 320px;
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.audit-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 3px;
+  color: var(--red);
+}
+
+.audit-error svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.audit-source {
+  max-width: 230px;
+  font-size: 10px;
+}
+
+.audit-source .ellipsis {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geo-auto-panel {
+  margin-top: 14px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.geo-auto-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.geo-auto-head strong {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+
+.geo-auto-head .muted {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.geo-auto-panel .switch-list {
+  margin-top: 4px;
+}
+
+.geo-interval-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+.geo-interval-input {
+  width: 86px;
+  padding: 6px 9px;
+  text-align: center;
+}
+
+@media (min-width: 901px) {
+  .nav {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .nav::-webkit-scrollbar {
+    width: 4px;
+  }
+}
+
+.auth-notice {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+}

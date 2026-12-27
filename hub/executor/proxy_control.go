@@ -6,6 +6,7 @@ import (
 
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/resolver"
+	"github.com/metacubex/mihomo/component/updater"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/listener"
@@ -121,6 +122,8 @@ func applyGeneralPatchLocked(general *config.General) {
 	if resolver.DisableIPv6 != !general.IPv6 {
 		resolver.DisableIPv6 = !general.IPv6
 	}
+	updater.SetGeoAutoUpdate(general.GeoAutoUpdate)
+	updater.SetGeoUpdateInterval(general.GeoUpdateInterval)
 
 	if !proxyPaused {
 		listener.ReCreateHTTP(general.Port, tunnel.Tunnel)

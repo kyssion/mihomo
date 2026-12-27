@@ -6,6 +6,13 @@ export function AuthScreen() {
   const [value, setValue] = useState(getSecret());
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [notice] = useState(() => {
+    try {
+      return sessionStorage.getItem('mihomo.authNotice') ?? '';
+    } catch {
+      return '';
+    }
+  });
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -15,6 +22,11 @@ export function AuthScreen() {
     setSecret(value);
     try {
       await api.get('/configs');
+      try {
+        sessionStorage.removeItem('mihomo.authNotice');
+      } catch {
+        // ignore storage errors
+      }
       window.location.reload();
     } catch (err) {
       setSecret(previous);
@@ -42,6 +54,8 @@ export function AuthScreen() {
             <p>Meta Kernel Web Dashboard</p>
           </div>
         </div>
+
+        {notice && <div className="auth-notice">{notice}</div>}
 
         <div className="auth-tip">
           <ShieldCheck size={16} />

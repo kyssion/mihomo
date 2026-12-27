@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,7 +42,30 @@ var (
 	pipeServer *http.Server
 
 	embedMode = false
+
+	runtimeSecretHolder = &secretHolder{}
 )
+
+type secretHolder struct {
+	mu     sync.RWMutex
+	secret string
+}
+
+func (h *secretHolder) Get() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.secret
+}
+
+func (h *secretHolder) Set(secret string) {
+	h.mu.Lock()
+	h.secret = secret
+	h.mu.Unlock()
+}
+
+func setRuntimeSecret(secret string) {
+	runtimeSecretHolder.Set(secret)
+}
 
 func SetEmbedMode(embed bool) {
 	embedMode = embed
@@ -125,7 +149,8 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
 	}
 	r.Group(func(r chi.Router) {
 		if secret != "" {
-			r.Use(authentication(secret))
+			runtimeSecretHolder.Set(secret)
+			r.Use(authentication(runtimeSecretHolder))
 		}
 		r.Get("/", hello)
 		r.Get("/logs", getLogs)
@@ -134,6 +159,8 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
 		r.Get("/memory", memory)
 		r.Get("/version", version)
 		r.Get("/overview/top", getTopStats)
+		r.Get("/audit", getAuditLog)
+		r.Mount("/diagnostics", diagnosticsRouter())
 		r.Mount("/configs", configRouter())
 		r.Mount("/service", serviceRouter())
 		r.Mount("/config-sources", configSourceRouter())
@@ -353,9 +380,14 @@ func safeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare(aBuf, bBuf) == 1
 }
 
-func authentication(secret string) func(http.Handler) http.Handler {
+func authentication(holder *secretHolder) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		fn := func(w http.ResponseWriter, r *http.Request) {
+			secret := holder.Get()
+			if secret == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			// Browser websocket not support custom header
 			if r.Header.Get("Upgrade") == "websocket" && r.URL.Query().Get("token") != "" {
 				token := r.URL.Query().Get("token")
@@ -603,8 +635,8 @@ func getLogs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func version(w http.ResponseWriter, r *http.Request) {
-	render.JSON(w, r, render.M{
+func buildVersionInfo() render.M {
+	return render.M{
 		"meta":      C.Meta,
 		"version":   C.Version,
 		"os":        runtime.GOOS,
@@ -613,5 +645,9 @@ func version(w http.ResponseWriter, r *http.Request) {
 		"pid":       os.Getpid(),
 		"startedAt": processStartTime.Format(time.RFC3339),
 		"uptime":    int64(time.Since(processStartTime).Seconds()),
-	})
+	}
+}
+
+func version(w http.ResponseWriter, r *http.Request) {
+	render.JSON(w, r, buildVersionInfo())
 }

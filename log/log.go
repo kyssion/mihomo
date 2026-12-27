@@ -97,8 +97,10 @@ func print(data Event) {
 }
 
 func newLog(logLevel LogLevel, format string, v ...any) Event {
+	payload := fmt.Sprintf(format, v...)
+	appendHistory(logLevel, payload)
 	return Event{
 		LogLevel: logLevel,
-		Payload:  fmt.Sprintf(format, v...),
+		Payload:  payload,
 	}
 }

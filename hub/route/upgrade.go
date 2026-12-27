@@ -24,8 +24,10 @@ func updateUI(w http.ResponseWriter, r *http.Request) {
 		log.Warnln("%s", err)
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "maintenance", "maintenance.ui-update", "external-ui", "更新外部 UI 失败", err)
 		return
 	}
+	recordAudit(r, "maintenance", "maintenance.ui-update", "external-ui", "更新外部 UI 文件", nil)
 
 	render.JSON(w, r, render.M{"status": "ok"})
 	if f, ok := w.(http.Flusher); ok {

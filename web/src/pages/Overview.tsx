@@ -5,22 +5,26 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   CheckCircle2,
+  CloudDownload,
   Cpu,
   Database,
+  Download,
   Eraser,
   Globe2,
   Network,
   Pause,
   Play,
+  Power,
   RefreshCcw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, downloadFile } from '../lib/api';
 import { useNow, usePoll, useWebSocket } from '../lib/hooks';
 import { classNames, formatBytes, formatDateTime, formatDurationFrom, formatRate, formatRelative } from '../lib/format';
 import { useApp } from '../context/AppContext';
-import { Badge, Card, EmptyState, Segmented, Spinner, SwitchRow } from '../components/ui';
+import { Badge, Card, EmptyState, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
 import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import { TrafficChart, type TrafficPoint } from '../components/TrafficChart';
 import type {
@@ -80,14 +84,21 @@ function chainDisplay(chains: string[] | null | undefined): string {
 }
 
 export function OverviewPage() {
-  const { config, patchConfig, toast, version } = useApp();
+  const { config, patchConfig, refreshConfig, toast, version } = useApp();
   const [traffic, setTraffic] = useState<TrafficData>({ up: 0, down: 0, upTotal: 0, downTotal: 0 });
   const [history, setHistory] = useState<TrafficPoint[]>([]);
   const [trafficRange, setTrafficRange] = useState<TrafficRange>('60');
   const [topTab, setTopTab] = useState<TopTab>('domains');
   const [memory, setMemory] = useState<MemoryData>({ inuse: 0, oslimit: 0 });
   const [busy, setBusy] = useState<string | null>(null);
+  const [geoInterval, setGeoInterval] = useState('24');
+  const [confirmReload, setConfirmReload] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const now = useNow(1000);
+
+  useEffect(() => {
+    setGeoInterval(String(config?.['geo-update-interval'] ?? 24));
+  }, [config?.['geo-update-interval']]);
 
   const trafficStatus = useWebSocket<TrafficData>(
     '/traffic',
@@ -189,12 +200,73 @@ export function OverviewPage() {
     }
   };
 
-  const refreshOverview = () => {
+  const refreshOverview = (silent = false) => {
     connections.refresh();
     summaryPoll.refresh();
     healthPoll.refresh();
     topPoll.refresh();
-    toast('已刷新概览数据', 'info');
+    if (!silent) toast('已刷新概览数据', 'info');
+  };
+
+  const reloadActiveConfig = async () => {
+    setConfirmReload(false);
+    setBusy('reload-config');
+    try {
+      await api.post('/configs/reset');
+      await refreshConfig();
+      refreshOverview(true);
+      toast('当前配置源已重新加载', 'success');
+    } catch (err) {
+      toast((err as Error).message || '重新加载配置源失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const restartCore = async () => {
+    setConfirmRestart(false);
+    setBusy('restart-core');
+    try {
+      await api.post('/restart');
+      toast('已发送重启指令，页面可在内核重启后刷新恢复', 'info');
+    } catch (err) {
+      toast((err as Error).message || '重启内核失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const updateExternalUI = async () => {
+    setBusy('update-ui');
+    try {
+      await api.post('/upgrade/ui');
+      toast('外部 UI 更新完成', 'success');
+    } catch (err) {
+      toast((err as Error).message || '更新外部 UI 失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const exportDiagnostics = async () => {
+    setBusy('export-diagnostics');
+    try {
+      const filename = await downloadFile('/diagnostics/export', 'mihomo-diagnostics.json');
+      toast(`诊断信息包已导出：${filename}`, 'success');
+    } catch (err) {
+      toast((err as Error).message || '导出诊断信息包失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveGeoInterval = async () => {
+    const parsed = Number.parseInt(geoInterval, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      toast('Geo 自动更新间隔必须是大于 0 的整数（小时）', 'error');
+      return;
+    }
+    await applyPatch({ 'geo-update-interval': parsed }, `Geo 自动更新间隔已保存为 ${parsed} 小时（自动更新任务在下次启动时注册）`);
   };
 
   const tun = config?.tun;
@@ -220,6 +292,8 @@ export function OverviewPage() {
   ];
 
   const visibleWarnings = healthWarnings.slice(0, 5);
+  const geoAutoOn = config?.['geo-auto-update'] ?? summary?.geoAutoUpdate ?? false;
+  const geoUpdateInterval = summary?.geoUpdateInterval ?? config?.['geo-update-interval'] ?? 24;
 
   return (
     <div className="page-stack">
@@ -632,15 +706,56 @@ export function OverviewPage() {
             </div>
           </Card>
 
-          <Card title="维护操作">
+          <Card title="维护操作" subtitle="常用运维操作聚合：Geo / 外部 UI 更新、重载、重启与诊断导出">
             <div className="action-grid">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy !== null}
+                onClick={() => void doAction('更新 Geo 数据库', () => api.post('/configs/geo'))}
+              >
+                {busy === '更新 Geo 数据库' ? <Spinner size={15} /> : <Globe2 size={15} />} 更新 Geo 数据
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy !== null}
+                title={summary?.externalUIURL ? `下载地址：${summary.externalUIURL}` : '使用 external-ui-url 下载并解压外部前端'}
+                onClick={() => void updateExternalUI()}
+              >
+                {busy === 'update-ui' ? <Spinner size={15} /> : <CloudDownload size={15} />} 更新外部 UI
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy !== null}
+                onClick={() => setConfirmReload(true)}
+              >
+                {busy === 'reload-config' ? <Spinner size={15} /> : <RotateCcw size={15} />} 重载配置源
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                disabled={busy !== null}
+                onClick={() => setConfirmRestart(true)}
+              >
+                {busy === 'restart-core' ? <Spinner size={15} /> : <Power size={15} />} 重启内核
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy !== null}
+                onClick={() => void exportDiagnostics()}
+              >
+                {busy === 'export-diagnostics' ? <Spinner size={15} /> : <Download size={15} />} 导出诊断信息
+              </button>
               <button
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy !== null}
                 onClick={() => void doAction('清空 DNS 缓存', () => api.post('/cache/dns/flush'))}
               >
-                <Eraser size={15} /> 清空 DNS 缓存
+                {busy === '清空 DNS 缓存' ? <Spinner size={15} /> : <Eraser size={15} />} 清空 DNS 缓存
               </button>
               <button
                 type="button"
@@ -648,35 +763,120 @@ export function OverviewPage() {
                 disabled={busy !== null}
                 onClick={() => void doAction('清空 Fake-IP 缓存', () => api.post('/cache/fakeip/flush'))}
               >
-                <Database size={15} /> 清空 Fake-IP
+                {busy === '清空 Fake-IP 缓存' ? <Spinner size={15} /> : <Database size={15} />} 清空 Fake-IP
               </button>
               <button
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy !== null}
-                onClick={() => void doAction('更新 Geo 数据库', () => api.post('/configs/geo'))}
-              >
-                <Globe2 size={15} /> 更新 Geo 数据
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={busy !== null}
-                onClick={refreshOverview}
+                onClick={() => refreshOverview()}
               >
                 <RefreshCcw size={15} /> 刷新状态
               </button>
+            </div>
+            <div className="geo-auto-panel">
+              <div className="geo-auto-head">
+                <div>
+                  <strong>Geo 自动更新</strong>
+                  <div className="muted">
+                    当前：{geoAutoOn ? `开启，每 ${geoUpdateInterval} 小时检查` : '关闭'}
+                    （自动更新任务在下次内核启动时注册）
+                  </div>
+                </div>
+                <Badge tone={geoAutoOn ? 'success' : 'neutral'}>{geoAutoOn ? '已开启' : '已关闭'}</Badge>
+              </div>
+              <div className="switch-list">
+                <SwitchRow
+                  title="自动更新 Geo 数据库"
+                  description="按间隔后台检查并更新 GeoIP / GeoSite / ASN 数据"
+                  checked={geoAutoOn}
+                  disabled={busy !== null}
+                  onChange={(next) =>
+                    void applyPatch(
+                      { 'geo-auto-update': next },
+                      next ? 'Geo 自动更新已开启（下次启动后运行自动更新任务）' : 'Geo 自动更新已关闭',
+                    )
+                  }
+                />
+              </div>
+              <div className="geo-interval-row">
+                <span className="muted">更新间隔（小时）</span>
+                <input
+                  className="input mono geo-interval-input"
+                  aria-label="Geo 自动更新间隔（小时）"
+                  inputMode="numeric"
+                  value={geoInterval}
+                  disabled={busy !== null}
+                  onChange={(event) => setGeoInterval(event.target.value)}
+                  placeholder="24"
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy !== null || !geoInterval.trim()}
+                  onClick={() => void saveGeoInterval()}
+                >
+                  保存间隔
+                </button>
+              </div>
             </div>
             <div className="hint-line">
               <Sparkles size={14} />
               <span>
                 当前内核版本 <strong>v{version?.version ?? '—'}</strong>
                 {version?.os ? ` · ${version.os}/${version.arch}` : ''}
+                {summary?.externalUIURL ? ` · 外部 UI 源 ${summary.externalUIURL}` : ''}
               </span>
             </div>
           </Card>
         </div>
       </div>
+
+      <Modal
+        open={confirmReload}
+        title="重新加载当前配置源"
+        onClose={() => {
+          if (busy !== 'reload-config') setConfirmReload(false);
+        }}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmReload(false)} disabled={busy === 'reload-config'}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void reloadActiveConfig()} disabled={busy !== null}>
+              {busy === 'reload-config' ? <Spinner size={14} /> : <RotateCcw size={14} />}
+              确认重新加载
+            </button>
+          </>
+        }
+      >
+        <p className="modal-text">
+          将重新读取当前生效的配置源（远程会重新拉取，本地会重新读取文件），并按本地 service.yaml 中的覆盖配置重新应用。重载前会自动创建配置备份；若应用失败会保留当前运行配置并提示错误。
+        </p>
+      </Modal>
+
+      <Modal
+        open={confirmRestart}
+        title="重启内核"
+        onClose={() => {
+          if (busy !== 'restart-core') setConfirmRestart(false);
+        }}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmRestart(false)} disabled={busy === 'restart-core'}>
+              取消
+            </button>
+            <button type="button" className="btn btn-danger" onClick={() => void restartCore()} disabled={busy !== null}>
+              {busy === 'restart-core' ? <Spinner size={14} /> : <Power size={14} />}
+              确认重启
+            </button>
+          </>
+        }
+      >
+        <p className="modal-text">
+          重启会短暂中断所有代理连接并重新加载本地 service.yaml、当前配置源与控制面配置；代理总开关、规则禁用状态等本地设置会保持。确定继续吗？
+        </p>
+      </Modal>
     </div>
   );
 }

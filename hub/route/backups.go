@@ -65,8 +65,10 @@ func createBackup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "backup", "backup.create", req.Reason, "创建配置备份失败", err)
 		return
 	}
+	recordAudit(r, "backup", "backup.create", req.Reason, fmt.Sprintf("创建 %d 个配置备份", len(created)), nil)
 	render.JSON(w, r, render.M{"status": "ok", "backups": created})
 }
 
@@ -82,14 +84,17 @@ func importBackup(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &imp); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "backup", "backup.import", imp.Filename, "请求参数无效", err)
 		return
 	}
 	meta, err := m.ImportBackup(imp)
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "backup", "backup.import", imp.Filename, "导入备份失败", err)
 		return
 	}
+	recordAudit(r, "backup", "backup.import", meta.ID, "导入备份 "+meta.Kind, nil)
 	render.JSON(w, r, render.M{"status": "ok", "backup": meta})
 }
 
@@ -126,7 +131,8 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
-	meta, applied, err := m.RestoreBackup(ctx, getEscapeParam(r, "id"))
+	id := getEscapeParam(r, "id")
+	meta, applied, err := m.RestoreBackup(ctx, id)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "not found") {
@@ -134,8 +140,10 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		render.Status(r, status)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "backup", "backup.restore", id, "恢复备份失败", err)
 		return
 	}
+	recordAudit(r, "backup", "backup.restore", meta.ID, fmt.Sprintf("恢复备份 %s（applied=%v）", meta.Kind, applied), nil)
 	render.JSON(w, r, render.M{
 		"status":  "ok",
 		"applied": applied,
@@ -150,7 +158,8 @@ func deleteBackup(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError("config manager is not initialized"))
 		return
 	}
-	err := m.DeleteBackup(getEscapeParam(r, "id"))
+	id := getEscapeParam(r, "id")
+	err := m.DeleteBackup(id)
 	if err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "not found") {
@@ -158,7 +167,9 @@ func deleteBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		render.Status(r, status)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "backup", "backup.delete", id, "删除备份失败", err)
 		return
 	}
+	recordAudit(r, "backup", "backup.delete", id, "删除备份", nil)
 	render.NoContent(w, r)
 }

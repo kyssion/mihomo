@@ -4,6 +4,7 @@ import {
   CloudDownload,
   Database,
   Globe2,
+  History,
   LayoutDashboard,
   ListTree,
   Lock,
@@ -28,6 +29,7 @@ export type RouteKey =
   | 'providers'
   | 'sources'
   | 'logs'
+  | 'audit'
   | 'dns'
   | 'diagnostics'
   | 'advanced'
@@ -47,6 +49,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'providers', label: '订阅', icon: CloudDownload },
   { key: 'sources', label: '配置源', icon: Database },
   { key: 'logs', label: '日志', icon: ScrollText },
+  { key: 'audit', label: '审计日志', icon: History },
   { key: 'dns', label: 'DNS', icon: Globe2 },
   { key: 'diagnostics', label: '配置体检', icon: ShieldCheck },
   { key: 'advanced', label: '高级配置', icon: SlidersHorizontal },
@@ -61,6 +64,7 @@ const PAGE_META: Record<RouteKey, { title: string; subtitle: string }> = {
   providers: { title: '订阅', subtitle: '管理代理提供者与规则集提供者' },
   sources: { title: '配置源', subtitle: '管理本地/远程 Clash 配置源与本地服务配置' },
   logs: { title: '日志', subtitle: '实时查看内核日志输出' },
+  audit: { title: '审计日志', subtitle: '查看配置源、服务设置、维护操作等写操作审计记录' },
   dns: { title: 'DNS', subtitle: '查询 DNS 记录、DNS 配置覆盖、Fake-IP 与缓存清理' },
   diagnostics: { title: '配置体检', subtitle: '聚合检查配置源、Provider、规则引用、端口监听、TUN 与 Geo 文件' },
   advanced: { title: '高级配置', subtitle: '高级内核参数、嗅探、Hosts、监听、端口转发与实验功能' },

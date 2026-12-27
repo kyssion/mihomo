@@ -10,6 +10,7 @@ import { RulesPage } from './pages/Rules';
 import { ProvidersPage } from './pages/Providers';
 import { SourcesPage } from './pages/Sources';
 import { LogsPage } from './pages/Logs';
+import { AuditPage } from './pages/Audit';
 import { DNSPage } from './pages/DNS';
 import { DiagnosticsPage } from './pages/Diagnostics';
 import { AdvancedPage } from './pages/Advanced';
@@ -23,6 +24,7 @@ const ROUTES: RouteKey[] = [
   'providers',
   'sources',
   'logs',
+  'audit',
   'dns',
   'diagnostics',
   'advanced',
@@ -48,6 +50,8 @@ function Page({ route }: { route: RouteKey }) {
       return <SourcesPage />;
     case 'logs':
       return <LogsPage />;
+    case 'audit':
+      return <AuditPage />;
     case 'dns':
       return <DNSPage />;
     case 'diagnostics':

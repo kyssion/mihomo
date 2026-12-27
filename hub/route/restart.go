@@ -27,9 +27,11 @@ func restart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(fmt.Sprintf("getting path: %s", err)))
+		recordAudit(r, "maintenance", "maintenance.restart", "core", "解析可执行文件路径失败", err)
 		return
 	}
 
+	recordAudit(r, "maintenance", "maintenance.restart", "core", "重启内核进程", nil)
 	render.JSON(w, r, render.M{"status": "ok"})
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()

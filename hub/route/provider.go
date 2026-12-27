@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	C "github.com/metacubex/mihomo/constant"
@@ -80,8 +81,10 @@ func handleProviderConfigUpdate(w http.ResponseWriter, r *http.Request, kind, na
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "provider", "provider.config.update", kind+"/"+name, "更新 Provider 配置失败", err)
 		return
 	}
+	recordAudit(r, "provider", "provider.config.update", kind+"/"+name, fmt.Sprintf("更新 Provider 配置并%s应用", map[bool]string{true: "", false: "暂不"}[applied]), nil)
 	render.JSON(w, r, render.M{
 		"status":  "ok",
 		"applied": applied,
@@ -113,11 +116,14 @@ func getProvider(w http.ResponseWriter, r *http.Request) {
 
 func updateProvider(w http.ResponseWriter, r *http.Request) {
 	provider := r.Context().Value(CtxKeyProvider).(P.ProxyProvider)
+	name := provider.Name()
 	if err := provider.Update(); err != nil {
 		render.Status(r, http.StatusServiceUnavailable)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "provider", "provider.update", "proxy/"+name, "更新代理 Provider 失败", err)
 		return
 	}
+	recordAudit(r, "provider", "provider.update", "proxy/"+name, "更新代理 Provider", nil)
 	render.NoContent(w, r)
 }
 
@@ -201,11 +207,14 @@ func getRuleProviders(w http.ResponseWriter, r *http.Request) {
 
 func updateRuleProvider(w http.ResponseWriter, r *http.Request) {
 	provider := r.Context().Value(CtxKeyProvider).(P.RuleProvider)
+	name := provider.Name()
 	if err := provider.Update(); err != nil {
 		render.Status(r, http.StatusServiceUnavailable)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "provider", "provider.update", "rule/"+name, "更新规则 Provider 失败", err)
 		return
 	}
+	recordAudit(r, "provider", "provider.update", "rule/"+name, "更新规则 Provider", nil)
 	render.NoContent(w, r)
 }
 

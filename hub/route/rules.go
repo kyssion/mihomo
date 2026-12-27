@@ -125,6 +125,7 @@ func resetRuleStats(w http.ResponseWriter, r *http.Request) {
 			ruleWrapper.ResetStats()
 		}
 	}
+	recordAudit(r, "rule", "rule.reset-stats", "rules", "重置全部规则命中统计", nil)
 	render.NoContent(w, r)
 }
 
@@ -135,6 +136,7 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 	if err := render.DecodeJSON(r.Body, &payload); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, ErrBadRequest)
+		recordAudit(r, "rule", "rule.disable", "rules", "请求参数无效", err)
 		return
 	}
 
@@ -169,6 +171,7 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 			}); err != nil {
 				render.Status(r, http.StatusInternalServerError)
 				render.JSON(w, r, newError(err.Error()))
+				recordAudit(r, "rule", "rule.disable", "rules", "持久化规则禁用状态失败", err)
 				return
 			}
 		}
@@ -182,6 +185,11 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	detail := "更新规则启用/禁用状态"
+	if len(payload) > 0 {
+		detail = "更新规则状态: " + strconv.Itoa(len(payload)) + " 项"
+	}
+	recordAudit(r, "rule", "rule.disable", "rules", detail, nil)
 	render.NoContent(w, r)
 }
 
@@ -193,6 +201,7 @@ func resetDisabledRules(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			render.Status(r, http.StatusInternalServerError)
 			render.JSON(w, r, newError(err.Error()))
+			recordAudit(r, "rule", "rule.enable-all", "rules", "清除持久化禁用状态失败", err)
 			return
 		}
 	}
@@ -201,5 +210,6 @@ func resetDisabledRules(w http.ResponseWriter, r *http.Request) {
 			ruleWrapper.SetDisabled(false)
 		}
 	}
+	recordAudit(r, "rule", "rule.enable-all", "rules", "启用全部规则并清除持久化禁用状态", nil)
 	render.NoContent(w, r)
 }

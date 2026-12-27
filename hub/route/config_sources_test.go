@@ -182,3 +182,18 @@ func TestPersistLocalOverridesClearsFollowSourceMarkers(t *testing.T) {
 		t.Fatalf("unexpected sniffer follow markers: %+v", svc.FollowSource)
 	}
 }
+
+func TestPersistLocalOverridesGeoAutoUpdate(t *testing.T) {
+	svc := config.DefaultServiceConfig()
+	svc.FollowSource = []string{"geo-auto-update", "geo-update-interval"}
+	autoUpdate := true
+	interval := 12
+	patch := &configSchema{GeoAutoUpdate: &autoUpdate, GeoUpdateInterval: &interval}
+	persistLocalOverrides(svc, patch, &config.General{GeoAutoUpdate: autoUpdate, GeoUpdateInterval: interval})
+	if svc.GeoAutoUpdate == nil || !*svc.GeoAutoUpdate || svc.GeoUpdateInterval == nil || *svc.GeoUpdateInterval != 12 {
+		t.Fatalf("geo auto update overrides not persisted: %+v", svc)
+	}
+	if svc.IsFollowingSource("geo-auto-update") || svc.IsFollowingSource("geo-update-interval") {
+		t.Fatalf("follow-source markers should be cleared: %+v", svc.FollowSource)
+	}
+}
