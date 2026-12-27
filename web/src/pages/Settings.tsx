@@ -20,7 +20,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, getSecret } from '../lib/api';
-import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
+import {
+  classNames,
+  formatBytes,
+  formatDateTime,
+  formatRelative,
+  hasRealTime,
+  maskURL,
+  parseIntegerField,
+  parseNumberListField,
+  splitLines,
+} from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, Field, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
 import { ConfigDiffView } from '../components/ConfigDiffView';
@@ -76,6 +86,10 @@ interface TunForm {
   includeUidRange: string;
   excludeUid: string;
   excludeUidRange: string;
+  excludeSrcPort: string;
+  excludeSrcPortRange: string;
+  excludeDstPort: string;
+  excludeDstPortRange: string;
   includePackage: string;
   excludePackage: string;
   includeMacAddress: string;
@@ -105,29 +119,18 @@ interface TuicForm {
   users: string;
   certificate: string;
   privateKey: string;
+  clientAuthType: string;
+  clientAuthCert: string;
+  echKey: string;
   congestionController: string;
   maxIdleTime: string;
   authenticationTimeout: string;
   alpn: string;
   maxUdpRelayPacketSize: string;
+  maxDatagramFrameSize: string;
   cwnd: string;
   bbrProfile: string;
-}
-
-function parseNumberField(label: string, value: string, min = 0, max = Number.MAX_SAFE_INTEGER): number {
-  const trimmed = value.trim();
-  if (!trimmed || !/^\d+$/.test(trimmed)) {
-    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的整数`);
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的整数`);
-  }
-  return parsed;
-}
-
-function parseNumberListField(label: string, value: string): number[] {
-  return splitLines(value).map((item, index) => parseNumberField(`${label} 第 ${index + 1} 项`, item));
+  muxOption: string;
 }
 
 function normalizeStack(stack: string | undefined): string {
@@ -162,6 +165,11 @@ export function SettingsPage() {
   const [reloadDiffLoading, setReloadDiffLoading] = useState(false);
   const [reloadDiffError, setReloadDiffError] = useState('');
   const [reloadError, setReloadError] = useState('');
+  const [pendingApply, setPendingApply] = useState<{ kind: 'yaml' | 'file' } | null>(null);
+  const [applyDiff, setApplyDiff] = useState<ConfigDiff | null>(null);
+  const [applyDiffLoading, setApplyDiffLoading] = useState(false);
+  const [applyDiffError, setApplyDiffError] = useState('');
+  const [applyError, setApplyError] = useState('');
   const [showFileReload, setShowFileReload] = useState(false);
   const [serviceInfo, setServiceInfo] = useState<ServiceResponse | null>(null);
   const [yamlValidating, setYamlValidating] = useState(false);
@@ -228,6 +236,10 @@ export function SettingsPage() {
       includeUidRange: joinList(tunCfg?.['include-uid-range']),
       excludeUid: joinList((tunCfg?.['exclude-uid'] ?? []).map(String)),
       excludeUidRange: joinList(tunCfg?.['exclude-uid-range']),
+      excludeSrcPort: joinList((tunCfg?.['exclude-src-port'] ?? []).map(String)),
+      excludeSrcPortRange: joinList(tunCfg?.['exclude-src-port-range']),
+      excludeDstPort: joinList((tunCfg?.['exclude-dst-port'] ?? []).map(String)),
+      excludeDstPortRange: joinList(tunCfg?.['exclude-dst-port-range']),
       includePackage: joinList(tunCfg?.['include-package']),
       excludePackage: joinList(tunCfg?.['exclude-package']),
       includeMacAddress: joinList(tunCfg?.['include-mac-address']),
@@ -258,13 +270,18 @@ export function SettingsPage() {
         .join('\n'),
       certificate: tuicCfg.certificate ?? '',
       privateKey: tuicCfg['private-key'] ?? '',
+      clientAuthType: tuicCfg['client-auth-type'] ?? '',
+      clientAuthCert: tuicCfg['client-auth-cert'] ?? '',
+      echKey: tuicCfg['ech-key'] ?? '',
       congestionController: tuicCfg['congestion-controller'] ?? '',
       maxIdleTime: String(tuicCfg['max-idle-time'] ?? 0),
       authenticationTimeout: String(tuicCfg['authentication-timeout'] ?? 0),
       alpn: joinList(tuicCfg.alpn),
       maxUdpRelayPacketSize: String(tuicCfg['max-udp-relay-packet-size'] ?? 0),
+      maxDatagramFrameSize: String(tuicCfg['max-datagram-frame-size'] ?? 0),
       cwnd: String(tuicCfg.cwnd ?? 0),
       bbrProfile: tuicCfg['bbr-profile'] ?? '',
+      muxOption: tuicCfg['mux-option'] ? JSON.stringify(tuicCfg['mux-option'], null, 2) : '',
     });
   }, [config]);
 
@@ -291,11 +308,11 @@ export function SettingsPage() {
       payload = {
         mode: general.mode,
         'log-level': general.logLevel,
-        port: parseNumberField('HTTP 端口', general.port, 0, 65535),
-        'socks-port': parseNumberField('SOCKS 端口', general.socksPort, 0, 65535),
-        'mixed-port': parseNumberField('Mixed 端口', general.mixedPort, 0, 65535),
-        'redir-port': parseNumberField('Redir 端口', general.redirPort, 0, 65535),
-        'tproxy-port': parseNumberField('TProxy 端口', general.tproxyPort, 0, 65535),
+        port: parseIntegerField('HTTP 端口', general.port, 0, 65535),
+        'socks-port': parseIntegerField('SOCKS 端口', general.socksPort, 0, 65535),
+        'mixed-port': parseIntegerField('Mixed 端口', general.mixedPort, 0, 65535),
+        'redir-port': parseIntegerField('Redir 端口', general.redirPort, 0, 65535),
+        'tproxy-port': parseIntegerField('TProxy 端口', general.tproxyPort, 0, 65535),
         'ss-config': general.ssConfig.trim(),
         'vmess-config': general.vmessConfig.trim(),
         'allow-lan': general.allowLan,
@@ -335,12 +352,12 @@ export function SettingsPage() {
           'auto-redirect': tun.autoRedirect,
           'dns-mode': tun.dnsMode,
           'dns-hijack': splitLines(tun.dnsHijack),
-          mtu: parseNumberField('MTU', tun.mtu, 0, 4294967295),
+          mtu: parseIntegerField('MTU', tun.mtu, 0, 4294967295),
           gso: tun.gso,
-          'gso-max-size': parseNumberField('GSO 最大尺寸', tun.gsoMaxSize, 0, 4294967295),
+          'gso-max-size': parseIntegerField('GSO 最大尺寸', tun.gsoMaxSize, 0, 4294967295),
           'endpoint-independent-nat': tun.endpointIndependentNat,
-          'udp-timeout': parseNumberField('UDP 超时', tun.udpTimeout),
-          'icmp-timeout': parseNumberField('ICMP 超时', tun.icmpTimeout),
+          'udp-timeout': parseIntegerField('UDP 超时', tun.udpTimeout),
+          'icmp-timeout': parseIntegerField('ICMP 超时', tun.icmpTimeout),
           'disable-icmp-forwarding': tun.disableIcmpForwarding,
           'congestion-controller': tun.congestionController,
           'route-address': splitLines(tun.routeAddress),
@@ -353,26 +370,30 @@ export function SettingsPage() {
           'include-uid-range': splitLines(tun.includeUidRange),
           'exclude-uid': parseNumberListField('排除 UID', tun.excludeUid),
           'exclude-uid-range': splitLines(tun.excludeUidRange),
+          'exclude-src-port': parseNumberListField('排除源端口', tun.excludeSrcPort, 0, 65535),
+          'exclude-src-port-range': splitLines(tun.excludeSrcPortRange),
+          'exclude-dst-port': parseNumberListField('排除目标端口', tun.excludeDstPort, 0, 65535),
+          'exclude-dst-port-range': splitLines(tun.excludeDstPortRange),
           'include-package': splitLines(tun.includePackage),
           'exclude-package': splitLines(tun.excludePackage),
           'include-mac-address': splitLines(tun.includeMacAddress),
           'exclude-mac-address': splitLines(tun.excludeMacAddress),
           'inet6-address': splitLines(tun.inet6Address),
-          'iproute2-table-index': parseNumberField('iproute2 表索引', tun.iproute2TableIndex),
-          'iproute2-rule-index': parseNumberField('iproute2 规则索引', tun.iproute2RuleIndex),
-          'auto-redirect-input-mark': parseNumberField('自动重定向输入标记', tun.autoRedirectInputMark, 0, 4294967295),
-          'auto-redirect-output-mark': parseNumberField('自动重定向输出标记', tun.autoRedirectOutputMark, 0, 4294967295),
-          'auto-redirect-iproute2-fallback-rule-index': parseNumberField('auto-redirect 回退规则索引', tun.autoRedirectFallbackRuleIndex),
+          'iproute2-table-index': parseIntegerField('iproute2 表索引', tun.iproute2TableIndex),
+          'iproute2-rule-index': parseIntegerField('iproute2 规则索引', tun.iproute2RuleIndex),
+          'auto-redirect-input-mark': parseIntegerField('自动重定向输入标记', tun.autoRedirectInputMark, 0, 4294967295),
+          'auto-redirect-output-mark': parseIntegerField('自动重定向输出标记', tun.autoRedirectOutputMark, 0, 4294967295),
+          'auto-redirect-iproute2-fallback-rule-index': parseIntegerField('auto-redirect 回退规则索引', tun.autoRedirectFallbackRuleIndex),
           'loopback-address': splitLines(tun.loopbackAddress),
           'inet4-route-address': splitLines(tun.inet4RouteAddress),
           'inet6-route-address': splitLines(tun.inet6RouteAddress),
           'inet4-route-exclude-address': splitLines(tun.inet4RouteExcludeAddress),
           'inet6-route-exclude-address': splitLines(tun.inet6RouteExcludeAddress),
           'include-android-user': parseNumberListField('包含 Android 用户', tun.includeAndroidUser),
-          'file-descriptor': parseNumberField('TUN 文件描述符', tun.fileDescriptor),
+          'file-descriptor': parseIntegerField('TUN 文件描述符', tun.fileDescriptor),
           recvmsgx: tun.recvmsgx,
           sendmsgx: tun.sendmsgx,
-          'processors-per-channel': parseNumberField('每通道处理器数', tun.processorsPerChannel),
+          'processors-per-channel': parseIntegerField('每通道处理器数', tun.processorsPerChannel),
         },
       };
     } catch (err) {
@@ -399,6 +420,14 @@ export function SettingsPage() {
     }
     let payload: Record<string, unknown>;
     try {
+      let muxOption: Record<string, unknown> = {};
+      if (tuic.muxOption.trim()) {
+        const parsed = JSON.parse(tuic.muxOption);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('mux-option 必须是 JSON 对象');
+        }
+        muxOption = parsed as Record<string, unknown>;
+      }
       payload = {
         'tuic-server': {
           enable: tuic.enable,
@@ -407,13 +436,18 @@ export function SettingsPage() {
           users,
           certificate: tuic.certificate.trim(),
           'private-key': tuic.privateKey.trim(),
+          'client-auth-type': tuic.clientAuthType.trim(),
+          'client-auth-cert': tuic.clientAuthCert.trim(),
+          'ech-key': tuic.echKey.trim(),
           'congestion-controller': tuic.congestionController.trim(),
-          'max-idle-time': parseNumberField('最大空闲时间', tuic.maxIdleTime),
-          'authentication-timeout': parseNumberField('认证超时', tuic.authenticationTimeout),
+          'max-idle-time': parseIntegerField('最大空闲时间', tuic.maxIdleTime),
+          'authentication-timeout': parseIntegerField('认证超时', tuic.authenticationTimeout),
           alpn: splitLines(tuic.alpn),
-          'max-udp-relay-packet-size': parseNumberField('UDP 中继最大包长', tuic.maxUdpRelayPacketSize),
-          cwnd: parseNumberField('CWND', tuic.cwnd),
+          'max-udp-relay-packet-size': parseIntegerField('UDP 中继最大包长', tuic.maxUdpRelayPacketSize),
+          'max-datagram-frame-size': parseIntegerField('最大数据报帧长', tuic.maxDatagramFrameSize),
+          cwnd: parseIntegerField('CWND', tuic.cwnd),
           'bbr-profile': tuic.bbrProfile.trim(),
+          'mux-option': muxOption,
         },
       };
     } catch (err) {
@@ -448,6 +482,10 @@ export function SettingsPage() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const clearDirty = () => {
+    dirtyRef.current = { general: false, tun: false, tuic: false };
   };
 
   const doJob = async (key: string, message: string, job: () => Promise<unknown>) => {
@@ -487,6 +525,7 @@ export function SettingsPage() {
     setReloadError('');
     try {
       await api.post('/configs/reset');
+      clearDirty();
       await refreshConfig();
       toast('当前配置源已重新加载', 'success');
       setReloadConfirmOpen(false);
@@ -500,11 +539,59 @@ export function SettingsPage() {
     }
   };
 
-  const reloadConfigFile = () => {
-    void doJob('reload', '已从指定 YAML 文件加载配置', async () => {
-      await api.put(`/configs${forceQuery}`, { path: reloadPath.trim() });
+  const openApplyConfirm = async (kind: 'yaml' | 'file') => {
+    if (kind === 'yaml' && !yaml.trim()) {
+      toast('请先粘贴 YAML 配置内容', 'error');
+      return;
+    }
+    const targetPath = reloadPath.trim() || serviceInfo?.['default-local'] || '';
+    if (kind === 'file' && !targetPath) {
+      toast('请填写 YAML 文件路径', 'error');
+      return;
+    }
+    setPendingApply({ kind });
+    setApplyDiff(null);
+    setApplyDiffError('');
+    setApplyError('');
+    setApplyDiffLoading(true);
+    try {
+      const diff = await api.post<ConfigDiff>(
+        '/configs/diff',
+        kind === 'yaml' ? { payload: yaml } : { path: targetPath },
+      );
+      setApplyDiff(diff);
+    } catch (err) {
+      setApplyDiffError((err as Error).message || '无法计算配置差异');
+    } finally {
+      setApplyDiffLoading(false);
+    }
+  };
+
+  const confirmPendingApply = async () => {
+    if (!pendingApply) return;
+    const kind = pendingApply.kind;
+    setBusy(kind === 'yaml' ? 'yaml' : 'reload');
+    setApplyError('');
+    try {
+      if (kind === 'yaml') {
+        await api.put(`/configs${forceQuery}`, { payload: yaml });
+        setYaml('');
+        setYamlValidation(null);
+        setShowYaml(false);
+      } else {
+        await api.put(`/configs${forceQuery}`, { path: reloadPath.trim() });
+      }
+      clearDirty();
       await refreshConfig();
-    });
+      toast(kind === 'yaml' ? 'YAML 配置已临时应用（未保存到磁盘）' : '已从指定 YAML 文件加载配置', 'success');
+      setPendingApply(null);
+    } catch (err) {
+      const message = (err as Error).message || '应用配置失败';
+      setApplyError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const validateYaml = async () => {
@@ -526,20 +613,6 @@ export function SettingsPage() {
     }
   };
 
-  const applyYaml = () => {
-    if (!yaml.trim()) {
-      toast('请先粘贴 YAML 配置内容', 'error');
-      return;
-    }
-    void doJob('yaml', 'YAML 配置已临时应用（未保存到磁盘）', async () => {
-      await api.put(`/configs${forceQuery}`, { payload: yaml });
-      setYaml('');
-      setYamlValidation(null);
-      setShowYaml(false);
-      await refreshConfig();
-    });
-  };
-
   const restartCore = async () => {
     setConfirmRestart(false);
     void doJob('restart', '已发送重启指令', () => api.post('/restart'));
@@ -549,6 +622,7 @@ export function SettingsPage() {
     setConfirmRestore(false);
     void doJob('restore', '已重新加载当前配置源并保留本地设置', async () => {
       await api.post('/configs/reset');
+      clearDirty();
       await refreshConfig();
     });
   };
@@ -642,6 +716,10 @@ export function SettingsPage() {
     if (secret) headers.set('Authorization', `Bearer ${secret}`);
     try {
       const res = await fetch(path, { headers });
+      if (res.status === 401) {
+        window.dispatchEvent(new Event('mihomo-unauthorized'));
+        throw new Error('Unauthorized');
+      }
       if (!res.ok) {
         const text = await res.text();
         throw new Error(text || `${res.status} ${res.statusText}`);
@@ -1223,6 +1301,38 @@ export function SettingsPage() {
                     onChange={(event) => updateTun('excludeUidRange', event.target.value)}
                   />
                 </Field>
+                <Field label="排除源端口 (exclude-src-port)" hint="每行一个端口号，0-65535">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeSrcPort}
+                    onChange={(event) => updateTun('excludeSrcPort', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除源端口范围 (exclude-src-port-range)" hint="每行一个范围，例如 1000:2000">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeSrcPortRange}
+                    onChange={(event) => updateTun('excludeSrcPortRange', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除目标端口 (exclude-dst-port)" hint="每行一个端口号，0-65535">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeDstPort}
+                    onChange={(event) => updateTun('excludeDstPort', event.target.value)}
+                  />
+                </Field>
+                <Field label="排除目标端口范围 (exclude-dst-port-range)" hint="每行一个范围，例如 1000:2000">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tun.excludeDstPortRange}
+                    onChange={(event) => updateTun('excludeDstPortRange', event.target.value)}
+                  />
+                </Field>
                 <Field label="包含应用包名 (include-package)" hint="Android 专用，每行一个包名">
                   <textarea
                     className="textarea textarea-sm"
@@ -1461,6 +1571,48 @@ export function SettingsPage() {
                     rows={3}
                     value={tuic.privateKey}
                     onChange={(event) => updateTuic('privateKey', event.target.value)}
+                  />
+                </Field>
+                <Field label="客户端认证类型 (client-auth-type)" hint="例如 none / request / require-any / verify-if-given / require-and-verify">
+                  <input
+                    className="input"
+                    value={tuic.clientAuthType}
+                    onChange={(event) => updateTuic('clientAuthType', event.target.value)}
+                    placeholder="none"
+                  />
+                </Field>
+                <Field label="客户端 CA 证书 (client-auth-cert)" hint="启用客户端证书校验时使用的 CA PEM 或路径">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tuic.clientAuthCert}
+                    onChange={(event) => updateTuic('clientAuthCert', event.target.value)}
+                  />
+                </Field>
+                <Field label="ECH 密钥 (ech-key)" hint="可选；ECH 密钥 PEM 或路径">
+                  <textarea
+                    className="textarea textarea-sm"
+                    rows={2}
+                    value={tuic.echKey}
+                    onChange={(event) => updateTuic('echKey', event.target.value)}
+                  />
+                </Field>
+                <Field label="最大数据报帧长 (max-datagram-frame-size)" hint="0 使用默认值">
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    value={tuic.maxDatagramFrameSize}
+                    onChange={(event) => updateTuic('maxDatagramFrameSize', event.target.value)}
+                  />
+                </Field>
+                <Field label="复用选项 (mux-option)" hint='JSON 对象，可留空；例如 {"padding":true,"brutal":{"enabled":true,"up":"100 Mbps","down":"100 Mbps"}}'>
+                  <textarea
+                    className="textarea textarea-sm code-textarea"
+                    rows={3}
+                    value={tuic.muxOption}
+                    onChange={(event) => updateTuic('muxOption', event.target.value)}
+                    placeholder={'{\n  "padding": true\n}'}
+                    spellCheck={false}
                   />
                 </Field>
               </div>
@@ -1747,7 +1899,12 @@ export function SettingsPage() {
                   <span className="muted">即使监听地址未变化也重新创建端口 / TUN，通常无需勾选。</span>
                 </div>
                 <div className="form-actions">
-                  <button type="button" className="btn btn-secondary" onClick={reloadConfigFile} disabled={busy !== null}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => void openApplyConfirm('file')}
+                    disabled={busy !== null}
+                  >
                     {busy === 'reload' ? <Spinner /> : <FileCode2 size={15} />}
                     从该文件加载
                   </button>
@@ -1808,11 +1965,11 @@ export function SettingsPage() {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={applyYaml}
+                    onClick={() => void openApplyConfirm('yaml')}
                     disabled={busy !== null || !yaml.trim() || yamlValidation?.ok === false}
                   >
                     {busy === 'yaml' ? <Spinner /> : <Save size={15} />}
-                    应用 YAML 配置
+                    预览差异并应用 YAML
                   </button>
                   <button
                     type="button"
@@ -1976,6 +2133,65 @@ export function SettingsPage() {
           {reloadError && (
             <div className="form-error">
               <AlertTriangle size={14} /> 重新加载失败（当前配置保持不变）：{reloadError}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={pendingApply !== null}
+        title={pendingApply?.kind === 'file' ? '从文件加载配置' : '应用临时 YAML 配置'}
+        onClose={() => {
+          if (busy !== 'yaml' && busy !== 'reload') setPendingApply(null);
+        }}
+        width={820}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy === 'yaml' || busy === 'reload'}
+              onClick={() => setPendingApply(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              onClick={() => void confirmPendingApply()}
+            >
+              {busy === 'yaml' || busy === 'reload' ? <Spinner size={14} /> : <Save size={14} />}
+              {pendingApply?.kind === 'file' ? '确认加载并应用' : '确认临时应用'}
+            </button>
+          </>
+        }
+      >
+        <div className="settings-form">
+          <div className="hint-line">
+            <AlertTriangle size={14} />
+            <span>
+              {pendingApply?.kind === 'file'
+                ? `将读取文件 ${reloadPath.trim() || serviceInfo?.['default-local'] || ''} 并临时应用；不会保存到磁盘，本地 service.yaml 设置仍优先。`
+                : '将把上方 YAML 临时应用到运行实例；不会保存到磁盘，本地 service.yaml 设置仍优先。'}
+            </span>
+          </div>
+          {applyDiffLoading ? (
+            <div className="center-loading">
+              <Spinner size={20} /> 正在计算与当前运行配置的差异…
+            </div>
+          ) : applyDiffError ? (
+            <div className="form-info">
+              <AlertTriangle size={14} /> 无法计算差异：{applyDiffError}（仍可确认应用）
+            </div>
+          ) : applyDiff ? (
+            <ConfigDiffView diff={applyDiff} />
+          ) : (
+            <div className="muted">暂无差异信息，可直接确认应用。</div>
+          )}
+          {applyError && (
+            <div className="form-error">
+              <AlertTriangle size={14} /> 应用失败（当前配置保持不变）：{applyError}
             </div>
           )}
         </div>

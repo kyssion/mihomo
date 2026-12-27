@@ -214,8 +214,21 @@ export function ConfigDiffView({ diff }: { diff: ConfigDiff }) {
             </div>
           </div>
           <SectionRow title="端口" section={diff.ports} labels={{ 'mixed-port': 'mixed-port', port: 'port', 'socks-port': 'socks-port', 'redir-port': 'redir-port', 'tproxy-port': 'tproxy-port' }} />
+          <SectionRow title="通用设置" section={diff.general} />
           <SectionRow title="TUN" section={diff.tun} />
           <SectionRow title="DNS" section={diff.dns} />
+          <SectionRow title="Sniffer" section={diff.sniffer} />
+          <SectionRow title="IPTables" section={diff.iptables} />
+          <SectionRow title="NTP" section={diff.ntp} />
+          <SectionRow title="Geo 数据源" section={diff.geoxUrl} />
+          <SectionRow title="实验功能" section={diff.experimental} />
+          <SectionRow title="Profile" section={diff.profile} />
+          <SectionRow title="TUIC 服务端" section={diff.tuicServer} />
+          <SectionRow title="TLS" section={diff.tls} />
+          <NamedSection title="Hosts" diff={diff.hosts} itemLabel="域名" />
+          <NamedSection title="自定义监听" diff={diff.listeners} itemLabel="监听" />
+          <NamedSection title="端口转发" diff={diff.tunnels} itemLabel="隧道" />
+          <NamedSection title="子规则组" diff={diff.subRules} itemLabel="子规则组" />
         </div>
       )}
     </div>

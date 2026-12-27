@@ -49,6 +49,9 @@ var (
 	mux           sync.Mutex
 	proxyPaused   bool
 	currentConfig *config.Config
+
+	initialQuicDisableGSO, initialQuicDisableGSOExists = os.LookupEnv("QUIC_GO_DISABLE_GSO")
+	initialQuicDisableECN, initialQuicDisableECNExists = os.LookupEnv("QUIC_GO_DISABLE_ECN")
 )
 
 func readConfig(path string) ([]byte, error) {
@@ -266,13 +269,21 @@ func updateTun(general *config.General) {
 }
 
 func updateExperimental(c *config.Experimental) {
-	if c.QUICGoDisableGSO {
-		_ = os.Setenv("QUIC_GO_DISABLE_GSO", strconv.FormatBool(true))
-	}
-	if c.QUICGoDisableECN {
-		_ = os.Setenv("QUIC_GO_DISABLE_ECN", strconv.FormatBool(true))
-	}
+	setQuicBoolEnv("QUIC_GO_DISABLE_GSO", c.QUICGoDisableGSO, initialQuicDisableGSO, initialQuicDisableGSOExists)
+	setQuicBoolEnv("QUIC_GO_DISABLE_ECN", c.QUICGoDisableECN, initialQuicDisableECN, initialQuicDisableECNExists)
 	resolver.SetIP4PEnable(c.IP4PEnable)
+}
+
+func setQuicBoolEnv(key string, enabled bool, initialValue string, initialExists bool) {
+	if enabled {
+		_ = os.Setenv(key, strconv.FormatBool(true))
+		return
+	}
+	if initialExists {
+		_ = os.Setenv(key, initialValue)
+		return
+	}
+	_ = os.Unsetenv(key)
 }
 
 func updateNTP(c *config.NTP) {

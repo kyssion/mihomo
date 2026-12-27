@@ -298,7 +298,7 @@ export function ConnectionsPage() {
     setHistoryLoading(true);
     setHistoryError('');
     try {
-      const res = await api.get<ConnectionHistoryResponse>('/connections/history?limit=50');
+      const res = await api.get<ConnectionHistoryResponse>('/connections/history?limit=200');
       setHistory(res.connections ?? []);
     } catch (err) {
       setHistoryError((err as Error).message || '加载连接历史失败');
@@ -324,6 +324,7 @@ export function ConnectionsPage() {
       }
       poll.refresh();
       if (historyOpen) void loadHistory();
+      setSelected((current) => (current?.id === id ? null : current));
       toast('已关闭连接', 'success');
     } catch (err) {
       toast((err as Error).message || '关闭连接失败', 'error');

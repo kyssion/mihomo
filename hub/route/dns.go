@@ -41,30 +41,37 @@ func currentRawDNS() config.RawDNS {
 func getDNSStatus(w http.ResponseWriter, r *http.Request) {
 	rawDNS := currentRawDNS()
 	render.JSON(w, r, render.M{
-		"running":                 resolver.DefaultResolver != nil,
-		"enable":                  rawDNS.Enable,
-		"listen":                  rawDNS.Listen,
-		"enhanced-mode":           rawDNS.EnhancedMode.String(),
-		"nameserver":              rawDNS.NameServer,
-		"fallback":                rawDNS.Fallback,
-		"default-nameserver":      rawDNS.DefaultNameserver,
-		"nameserver-policy":       rawDNS.NameServerPolicy,
-		"proxy-server-nameserver": rawDNS.ProxyServerNameserver,
-		"direct-nameserver":       rawDNS.DirectNameServer,
-		"fake-ip-range":           rawDNS.FakeIPRange,
-		"fake-ip-range6":          rawDNS.FakeIPRange6,
-		"fake-ip-enabled":         resolver.FakeIPEnabled(),
-		"fake-ip-ttl":             rawDNS.FakeIPTTL,
-		"cache-algorithm":         rawDNS.CacheAlgorithm,
-		"cache-max-size":          rawDNS.CacheMaxSize,
-		"prefer-h3":               rawDNS.PreferH3,
-		"ipv6":                    rawDNS.IPv6,
-		"respect-rules":           rawDNS.RespectRules,
-		"use-hosts":               rawDNS.UseHosts,
-		"use-system-hosts":        rawDNS.UseSystemHosts,
-		"fallback-filter":         rawDNS.FallbackFilter,
-		"listen-routing-mark":     rawDNS.ListenRoutingMark,
-		"direct-follow-policy":    rawDNS.DirectNameServerFollowPolicy,
+		"running":                         resolver.DefaultResolver != nil,
+		"enable":                          rawDNS.Enable,
+		"listen":                          rawDNS.Listen,
+		"enhanced-mode":                   rawDNS.EnhancedMode.String(),
+		"nameserver":                      rawDNS.NameServer,
+		"fallback":                        rawDNS.Fallback,
+		"default-nameserver":              rawDNS.DefaultNameserver,
+		"nameserver-policy":               rawDNS.NameServerPolicy,
+		"proxy-server-nameserver":         rawDNS.ProxyServerNameserver,
+		"proxy-server-nameserver-policy":  rawDNS.ProxyServerNameserverPolicy,
+		"direct-nameserver":               rawDNS.DirectNameServer,
+		"direct-nameserver-follow-policy": rawDNS.DirectNameServerFollowPolicy,
+		"fake-ip-range":                   rawDNS.FakeIPRange,
+		"fake-ip-range6":                  rawDNS.FakeIPRange6,
+		"fake-ip-filter":                  rawDNS.FakeIPFilter,
+		"fake-ip-filter-mode":             rawDNS.FakeIPFilterMode,
+		"fake-ip-disable-mapping":         rawDNS.FakeIPDisableMapping,
+		"fake-ip-enabled":                 resolver.FakeIPEnabled(),
+		"fake-ip-ttl":                     rawDNS.FakeIPTTL,
+		"cache-algorithm":                 rawDNS.CacheAlgorithm,
+		"cache-max-size":                  rawDNS.CacheMaxSize,
+		"prefer-h3":                       rawDNS.PreferH3,
+		"ipv6":                            rawDNS.IPv6,
+		"ipv6-timeout":                    rawDNS.IPv6Timeout,
+		"respect-rules":                   rawDNS.RespectRules,
+		"use-hosts":                       rawDNS.UseHosts,
+		"use-system-hosts":                rawDNS.UseSystemHosts,
+		"fallback-filter":                 rawDNS.FallbackFilter,
+		"fallback-lazy-query":             rawDNS.FallbackLazyQuery,
+		"listen-routing-mark":             rawDNS.ListenRoutingMark,
+		"direct-follow-policy":            rawDNS.DirectNameServerFollowPolicy,
 	})
 }
 
@@ -120,19 +127,24 @@ func listFakeIP(w http.ResponseWriter, r *http.Request) {
 }
 
 func queryDNS(w http.ResponseWriter, r *http.Request) {
-	if resolver.DefaultResolver == nil {
-		render.Status(r, http.StatusInternalServerError)
-		render.JSON(w, r, newError("DNS section is disabled"))
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError("name is required"))
 		return
 	}
-
-	name := r.URL.Query().Get("name")
 	qTypeStr, _ := lo.Coalesce(r.URL.Query().Get("type"), "A")
 
 	qType, exist := dns.StringToType[qTypeStr]
 	if !exist {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError("invalid query type"))
+		return
+	}
+
+	if resolver.DefaultResolver == nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError("DNS section is disabled"))
 		return
 	}
 

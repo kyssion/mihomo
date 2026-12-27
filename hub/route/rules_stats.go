@@ -56,8 +56,55 @@ func ruleWindowKey(index int, rule C.Rule) string {
 	return strconv.Itoa(index) + ":" + RW.RuleKey(rule)
 }
 
+func subRuleWindowKey(group string, index int, rule C.Rule) string {
+	return "sub:" + group + ":" + strconv.Itoa(index) + ":" + RW.RuleKey(rule)
+}
+
+func (t *ruleWindowTracker) updateStat(key string, rule C.Rule, now time.Time, stamp int64, bucketIndex int) {
+	stat := t.stats[key]
+	if stat == nil {
+		stat = &ruleWindowStat{}
+		t.stats[key] = stat
+	}
+	var hits, misses uint64
+	if ruleWrapper, ok := rule.(C.RuleWrapper); ok {
+		hits = ruleWrapper.HitCount()
+		misses = ruleWrapper.MissCount()
+	}
+	if !stat.initialized {
+		// Avoid attributing cumulative counters from before tracking began
+		// into the first time window bucket.
+		stat.initialized = true
+		stat.lastHits = hits
+		stat.lastMisses = misses
+		stat.lastSeen = now
+		return
+	}
+	var deltaHits, deltaMisses uint64
+	if hits >= stat.lastHits {
+		deltaHits = hits - stat.lastHits
+	}
+	if misses >= stat.lastMisses {
+		deltaMisses = misses - stat.lastMisses
+	}
+	stat.lastHits = hits
+	stat.lastMisses = misses
+	stat.lastSeen = now
+	if deltaHits > 0 || deltaMisses > 0 {
+		bucket := &stat.buckets[bucketIndex]
+		if bucket.stamp != stamp {
+			bucket.stamp = stamp
+			bucket.hits = 0
+			bucket.misses = 0
+		}
+		bucket.hits += deltaHits
+		bucket.misses += deltaMisses
+	}
+}
+
 func (t *ruleWindowTracker) sample() {
 	rules := tunnel.Rules()
+	subRules := tunnel.SubRules()
 	now := time.Now()
 	stamp := now.Unix() / ruleWindowBucketSeconds
 	bucketIndex := int(stamp % ruleWindowBucketCount)
@@ -65,45 +112,11 @@ func (t *ruleWindowTracker) sample() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for index, rule := range rules {
-		key := ruleWindowKey(index, rule)
-		stat := t.stats[key]
-		if stat == nil {
-			stat = &ruleWindowStat{}
-			t.stats[key] = stat
-		}
-		var hits, misses uint64
-		if ruleWrapper, ok := rule.(C.RuleWrapper); ok {
-			hits = ruleWrapper.HitCount()
-			misses = ruleWrapper.MissCount()
-		}
-		if !stat.initialized {
-			// Avoid attributing cumulative counters from before tracking began
-			// into the first time window bucket.
-			stat.initialized = true
-			stat.lastHits = hits
-			stat.lastMisses = misses
-			stat.lastSeen = now
-			continue
-		}
-		var deltaHits, deltaMisses uint64
-		if hits >= stat.lastHits {
-			deltaHits = hits - stat.lastHits
-		}
-		if misses >= stat.lastMisses {
-			deltaMisses = misses - stat.lastMisses
-		}
-		stat.lastHits = hits
-		stat.lastMisses = misses
-		stat.lastSeen = now
-		if deltaHits > 0 || deltaMisses > 0 {
-			bucket := &stat.buckets[bucketIndex]
-			if bucket.stamp != stamp {
-				bucket.stamp = stamp
-				bucket.hits = 0
-				bucket.misses = 0
-			}
-			bucket.hits += deltaHits
-			bucket.misses += deltaMisses
+		t.updateStat(ruleWindowKey(index, rule), rule, now, stamp, bucketIndex)
+	}
+	for group, items := range subRules {
+		for index, rule := range items {
+			t.updateStat(subRuleWindowKey(group, index, rule), rule, now, stamp, bucketIndex)
 		}
 	}
 	for key, stat := range t.stats {

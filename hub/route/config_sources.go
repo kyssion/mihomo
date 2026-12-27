@@ -181,9 +181,53 @@ func normalizeJSONNumbers(value any) any {
 	}
 }
 
+func validateServiceOverrides(update *serviceOverridesUpdate) error {
+	if update == nil {
+		return errors.New("nil service override request")
+	}
+	if update.RoutingMark != nil && (*update.RoutingMark < 0 || *update.RoutingMark > 4294967295) {
+		return errors.New("routing-mark must be between 0 and 4294967295")
+	}
+	if update.KeepAliveIdle != nil && (*update.KeepAliveIdle < 0 || *update.KeepAliveIdle > 2147483647) {
+		return errors.New("keep-alive-idle must be between 0 and 2147483647")
+	}
+	if update.KeepAliveInterval != nil && (*update.KeepAliveInterval < 0 || *update.KeepAliveInterval > 2147483647) {
+		return errors.New("keep-alive-interval must be between 0 and 2147483647")
+	}
+	if update.GeoUpdateInterval != nil && (*update.GeoUpdateInterval < 1 || *update.GeoUpdateInterval > 2147483647) {
+		return errors.New("geo-update-interval must be between 1 and 2147483647")
+	}
+	if update.DNS != nil {
+		if update.DNS.IPv6Timeout > 4294967295 {
+			return errors.New("dns.ipv6-timeout is out of range")
+		}
+		if update.DNS.FakeIPTTL < 0 || update.DNS.FakeIPTTL > 2147483647 {
+			return errors.New("dns.fake-ip-ttl must be between 0 and 2147483647")
+		}
+		if update.DNS.ListenRoutingMark < 0 || update.DNS.ListenRoutingMark > 4294967295 {
+			return errors.New("dns.listen-routing-mark must be between 0 and 4294967295")
+		}
+		if update.DNS.CacheMaxSize < 0 || update.DNS.CacheMaxSize > 2147483647 {
+			return errors.New("dns.cache-max-size must be between 0 and 2147483647")
+		}
+	}
+	if update.NTP != nil {
+		if update.NTP.Port < 1 || update.NTP.Port > 65535 {
+			return errors.New("ntp.port must be between 1 and 65535")
+		}
+		if update.NTP.Interval < 1 || update.NTP.Interval > 2147483647 {
+			return errors.New("ntp.interval must be between 1 and 2147483647")
+		}
+	}
+	return nil
+}
+
 func updateServiceOverrides(svc *config.ServiceConfig, update *serviceOverridesUpdate) error {
 	if svc == nil || update == nil {
 		return errors.New("nil service override request")
+	}
+	if err := validateServiceOverrides(update); err != nil {
+		return err
 	}
 	setPtr := func(key string, dst **bool, src *bool) {
 		if src == nil {
@@ -460,6 +504,11 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 		svc.ExternalController = strings.TrimSpace(*update.ExternalController)
 	}
 	if update.ExternalControllerRoutingMark != nil {
+		if *update.ExternalControllerRoutingMark < 0 || *update.ExternalControllerRoutingMark > 4294967295 {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, newError("external-controller-routing-mark must be between 0 and 4294967295"))
+			return
+		}
 		svc.ExternalControllerRoutingMark = *update.ExternalControllerRoutingMark
 	}
 	if update.ExternalControllerPipe != nil {
@@ -547,6 +596,12 @@ func updateConfigSource(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError("config source name is required"))
 		return
 	}
+	if r.URL.Query().Get("activate") == "true" && m.IsExplicit() {
+		render.Status(r, http.StatusConflict)
+		render.JSON(w, r, newError(fmt.Sprintf("%v: activate %q", configmanager.ErrExplicitMode, name)))
+		recordAudit(r, "config-source", "config-source.activate", name, "CLI 显式配置模式禁止激活配置源", configmanager.ErrExplicitMode)
+		return
+	}
 	var src config.ConfigSource
 	if err := render.DecodeJSON(r.Body, &src); err != nil {
 		render.Status(r, http.StatusBadRequest)
@@ -564,7 +619,11 @@ func updateConfigSource(w http.ResponseWriter, r *http.Request) {
 	recordAudit(r, "config-source", "config-source.update", name, "类型: "+src.Type, nil)
 	if r.URL.Query().Get("activate") == "true" {
 		if err := m.ActivateSource(r.Context(), name); err != nil {
-			render.Status(r, http.StatusBadGateway)
+			status := http.StatusBadGateway
+			if errors.Is(err, configmanager.ErrExplicitMode) {
+				status = http.StatusConflict
+			}
+			render.Status(r, status)
 			render.JSON(w, r, newError(err.Error()))
 			recordAudit(r, "config-source", "config-source.activate", name, "保存配置源并激活失败", err)
 			return
@@ -601,7 +660,11 @@ func activateConfigSource(w http.ResponseWriter, r *http.Request) {
 	}
 	name := getSourceName(r)
 	if err := m.ActivateSource(r.Context(), name); err != nil {
-		render.Status(r, http.StatusBadGateway)
+		status := http.StatusBadGateway
+		if errors.Is(err, configmanager.ErrExplicitMode) {
+			status = http.StatusConflict
+		}
+		render.Status(r, status)
 		render.JSON(w, r, newError(err.Error()))
 		recordAudit(r, "config-source", "config-source.activate", name, "切换配置源失败", err)
 		return
@@ -618,6 +681,12 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := getSourceName(r)
+	if m.IsExplicit() {
+		render.Status(r, http.StatusConflict)
+		render.JSON(w, r, newError(fmt.Sprintf("%v: refresh %q", configmanager.ErrExplicitMode, name)))
+		recordAudit(r, "config-source", "config-source.refresh", name, "CLI 显式配置模式禁止刷新配置源", configmanager.ErrExplicitMode)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	if svc := m.Service(); svc != nil && svc.ActiveConfigSource == name {
@@ -629,7 +698,11 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := m.RefreshSource(ctx, name); err != nil {
-		render.Status(r, http.StatusBadGateway)
+		status := http.StatusBadGateway
+		if errors.Is(err, configmanager.ErrExplicitMode) {
+			status = http.StatusConflict
+		}
+		render.Status(r, status)
 		render.JSON(w, r, newError(err.Error()))
 		recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源失败", err)
 		return

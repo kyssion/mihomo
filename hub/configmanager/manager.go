@@ -20,6 +20,10 @@ import (
 
 const ServiceFileName = "service.yaml"
 
+// ErrExplicitMode is returned when an operation would replace the running
+// configuration while the process was started with an explicit CLI config.
+var ErrExplicitMode = errors.New("CLI explicit config mode cannot switch or refresh the running config source")
+
 // Applier parses and applies a new Clash configuration with service overlay.
 type Applier func(clashBytes []byte, svc *config.ServiceConfig) error
 
@@ -807,6 +811,9 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 
 // RefreshSource fetches/reads the named source and applies it if it is active.
 func (m *Manager) RefreshSource(ctx context.Context, name string) error {
+	if m.explicit {
+		return fmt.Errorf("%w: refresh %q", ErrExplicitMode, name)
+	}
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 	m.mu.RLock()
@@ -875,6 +882,9 @@ func (m *Manager) RefreshSource(ctx context.Context, name string) error {
 
 // ActivateSource switches the active config source and applies it.
 func (m *Manager) ActivateSource(ctx context.Context, name string) error {
+	if m.explicit {
+		return fmt.Errorf("%w: activate %q", ErrExplicitMode, name)
+	}
 	m.serviceMu.Lock()
 	defer m.serviceMu.Unlock()
 	if err := m.backupBeforeActivate(name); err != nil {

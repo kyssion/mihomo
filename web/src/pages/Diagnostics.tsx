@@ -147,7 +147,8 @@ export function DiagnosticsPage() {
                 <span className="muted">规则</span>
                 <strong>{summary?.ruleCount ?? 0}</strong>
                 <span className="overview-summary-hint">
-                  已禁用 {summary?.disabledRuleCount ?? 0} · 子规则组 {summary?.subRuleCount ?? 0}
+                  已禁用 {summary?.disabledRuleCount ?? 0} · 子规则组{' '}
+                  {summary?.subRuleGroupCount ?? summary?.subRuleCount ?? 0}
                 </span>
               </div>
               <div className="overview-summary-item">
@@ -165,7 +166,8 @@ export function DiagnosticsPage() {
               <div className="overview-summary-item">
                 <span className="muted">监听 / 子规则组</span>
                 <strong>
-                  {summary?.listenerCount ?? 0} / {summary?.subRuleCount ?? 0}
+                  {summary?.listenerCount ?? 0} /{' '}
+                  {summary?.subRuleGroupCount ?? summary?.subRuleCount ?? 0}
                 </strong>
                 <span className="overview-summary-hint">自定义入站与子规则分组</span>
               </div>
@@ -265,9 +267,11 @@ export function DiagnosticsPage() {
                       <Badge tone={check.exposed ? (check.secretSet ? 'warning' : 'danger') : 'success'}>
                         {check.exposed ? '对外暴露' : check.loopback ? '仅本机回环' : '内部'}
                       </Badge>
-                      <Badge tone={check.secretSet ? 'success' : 'danger'}>
-                        {check.secretSet ? '已设置密钥' : '未设置密钥'}
-                      </Badge>
+                      {check.secretApplicable !== false && (
+                        <Badge tone={check.secretSet ? 'success' : 'danger'}>
+                          {check.secretSet ? '已设置密钥' : '未设置密钥'}
+                        </Badge>
+                      )}
                       {check.risk && (
                         <Badge tone={check.risk === 'error' ? 'danger' : 'warning'}>
                           {check.risk === 'error' ? '高风险' : '风险提示'}
@@ -466,7 +470,7 @@ export function DiagnosticsPage() {
                 </Badge>
               </span>
             }
-            subtitle="自动更新任务在下次内核启动时注册，可在概览或高级配置中调整开关与间隔"
+            subtitle="保存开关或间隔后立即重建后台更新任务，可在概览或高级配置中调整"
             actions={
               <button
                 type="button"

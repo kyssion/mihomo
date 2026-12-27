@@ -22,7 +22,15 @@ import {
 } from 'lucide-react';
 import { api, downloadFile } from '../lib/api';
 import { useNow, usePoll, useWebSocket } from '../lib/hooks';
-import { classNames, formatBytes, formatDateTime, formatDurationFrom, formatRate, formatRelative } from '../lib/format';
+import {
+  classNames,
+  formatBytes,
+  formatDateTime,
+  formatDurationFrom,
+  formatRate,
+  formatRelative,
+  parseIntegerField,
+} from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
 import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
@@ -220,7 +228,8 @@ export function OverviewPage() {
     setReloadDiff(null);
     setReloadDiffError('');
     setReloadError('');
-    const source = summary?.currentConfigSource || summary?.activeConfigSource;
+    if (summary?.explicit) return;
+    const source = summary?.activeConfigSource || summary?.currentConfigSource;
     if (!source) return;
     setReloadDiffLoading(true);
     try {
@@ -289,12 +298,14 @@ export function OverviewPage() {
   };
 
   const saveGeoInterval = async () => {
-    const parsed = Number.parseInt(geoInterval, 10);
-    if (!Number.isFinite(parsed) || parsed < 1) {
-      toast('Geo 自动更新间隔必须是大于 0 的整数（小时）', 'error');
+    let parsed: number;
+    try {
+      parsed = parseIntegerField('Geo 自动更新间隔', geoInterval, 1, 2147483647);
+    } catch (err) {
+      toast((err as Error).message, 'error');
       return;
     }
-    await applyPatch({ 'geo-update-interval': parsed }, `Geo 自动更新间隔已保存为 ${parsed} 小时（自动更新任务在下次启动时注册）`);
+    await applyPatch({ 'geo-update-interval': parsed }, `Geo 自动更新间隔已保存为 ${parsed} 小时（立即生效）`);
   };
 
   const tun = config?.tun;
@@ -327,7 +338,9 @@ export function OverviewPage() {
     { label: 'Provider', value: summary?.providerCount, hint: `代理 ${summary?.proxyProviderCount ?? 0} / 规则 ${summary?.ruleProviderCount ?? 0}` },
     {
       label: '监听 / 子规则组',
-      value: summary ? `${summary.listenerCount ?? 0} / ${summary.subRuleCount ?? 0}` : undefined,
+      value: summary
+        ? `${summary.listenerCount ?? 0} / ${summary.subRuleGroupCount ?? summary.subRuleCount ?? 0}`
+        : undefined,
       hint: '自定义入站监听 / 子规则分组',
     },
     { label: '配置源', value: summary?.configSourceCount, hint: sourceHint },
@@ -637,7 +650,11 @@ export function OverviewPage() {
             ) : (
               <div className="top-stat-list">
                 {(topStats?.topRules ?? []).map((item, index) => (
-                  <a className="top-stat-row top-stat-link" key={`${item.index}-${item.rule}`} href={`#/rules?search=${encodeURIComponent(item.target)}`}>
+                  <a
+                    className="top-stat-row top-stat-link"
+                    key={`${item.index}-${item.rule}`}
+                    href={`#/rules?search=${encodeURIComponent(item.payload || item.type || item.rule)}`}
+                  >
                     <span className="top-stat-rank">{index + 1}</span>
                     <div className="top-stat-main">
                       <span className="mono ellipsis" title={item.rule}>{item.rule}</span>
@@ -828,7 +845,7 @@ export function OverviewPage() {
                   <strong>Geo 自动更新</strong>
                   <div className="muted">
                     当前：{geoAutoOn ? `开启，每 ${geoUpdateInterval} 小时检查` : '关闭'}
-                    （自动更新任务在下次内核启动时注册）
+                    （保存后立即重建后台更新任务）
                   </div>
                 </div>
                 <Badge tone={geoAutoOn ? 'success' : 'neutral'}>{geoAutoOn ? '已开启' : '已关闭'}</Badge>
@@ -842,7 +859,7 @@ export function OverviewPage() {
                   onChange={(next) =>
                     void applyPatch(
                       { 'geo-auto-update': next },
-                      next ? 'Geo 自动更新已开启（下次启动后运行自动更新任务）' : 'Geo 自动更新已关闭',
+                      next ? 'Geo 自动更新已开启（立即生效）' : 'Geo 自动更新已关闭',
                     )
                   }
                 />

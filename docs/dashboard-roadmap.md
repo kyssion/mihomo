@@ -251,6 +251,118 @@
 
 ---
 
+## 阶段 6：Dashboard 深度分析问题与能力补全（已完成）
+
+> 来源：基于 `web/src`、`hub/route`、`hub/configmanager` 与 `config` 的只读深度分析（2026-12-27）。已按 P1 → P2 → P3 实施并补充前后端回归测试与构建产物。产品取舍：Connections 暂不扩展按筛选批量关闭，保留明确范围提示；`clash-for-android` 按需字段待 Android 产品需求确认后再暴露；Provider 无参数健康检查保留原有阻塞式 204 兼容，带自定义参数时同步返回 `results/total/success` 汇总，后续如确需后台任务再独立扩展；`/upgrade/geo` 保留为 `/configs/geo` 的兼容别名，Dashboard 主入口使用 `/configs/geo`。
+
+### 6.1 P1：安全确认、状态一致性与关键交互
+
+- [x] **[P1] 完善配置差异摘要覆盖范围**
+  - `POST /configs/diff` 当前只比较 mode、端口、部分 TUN/DNS 字段、代理节点/策略组/规则/Provider；未覆盖 `sub-rules`、`hosts`、`sniffer`、`listeners`、`tunnels`、`iptables`、`ntp`、`geox-url`、`experimental`、`profile`、TLS、General 字段，以及 TUN/DNS 的其余字段。
+  - 前端 `ConfigDiffView` 在 `changed=false` 时直接显示“与当前运行配置无差异”，会产生误判。
+  - 验收：扩展 diff 覆盖全部可生效配置段，或显式返回未覆盖维度；仅修改任意配置项时 `changed=true` 且能展示具体变化；未覆盖维度不得使用绝对“无差异”文案；补充单字段变更测试。
+- [x] **[P1] CLI 显式配置模式禁止被 Sources 操作绕过**
+  - `-f` / `-config` / stdin 启动时，Sources 页仍显示可点击的启用/刷新/编辑内容入口；后端 `RefreshSource`、`ActivateSource` 未检查 `m.explicit`，点击 active source 刷新可能用配置源覆盖 CLI 运行配置。
+  - `Overview` 重载确认也未检查 `explicit`，会错误用配置源计算差异（Settings 页已有 explicit 判断）。
+  - 验收：explicit 模式下前端禁用或明确限制刷新/启用/内容编辑入口；后端对会改变运行态的源操作返回 409/400；Overview 与 Settings 行为一致；补充 explicit 模式回归测试。
+- [x] **[P1] Settings 重载/临时应用/还原后清理 dirty 状态**
+  - `dirtyRef` 仅在保存成功或单卡恢复时清除；`confirmReloadCurrentSource`、`reloadConfigFile`、`applyYaml`、`restoreConfig` 成功后未清除，导致表单继续显示旧值，后续保存可能覆盖刚重载的配置。
+  - 验收：成功重载/从文件加载/临时应用 YAML/一键还原后，基本设置、TUN、TUIC 表单与最新服务端配置同步；对未保存编辑有明确的保留/丢弃提示策略。
+- [x] **[P1] WebSocket 认证失败识别与日志页面降级**
+  - `useWebSocket` 在 `onclose` 无条件指数退避重连；WebSocket 401 无法读取状态码，Logs 页仅依赖 WebSocket 且 AppContext 不轮询 `/configs`，secret 变化或内核重启后可能永久卡在“连接中…”。
+  - 后端 `/logs` 已支持非 WebSocket 流式 HTTP 响应，可作为降级方案。
+  - 验收：连续失败时通过带认证的 REST 探测识别 401 并触发全局重新认证；Logs 提供明确断开/重试状态；WebSocket 不可用时可使用 HTTP 流或至少提示用户手动重连。
+- [x] **[P1] 前端 URL 脱敏与后端规则对齐**
+  - `web/src/lib/format.ts` 的 `maskURL` 只遮蔽 query 和 userinfo，未遮蔽 fragment 与 token 风格 path segment；后端 `redact.URL` 已处理，导致 Sources、Settings、CurrentSelectionBar 可能暴露订阅 token。
+  - 验收：path 中的长 token、fragment、query 值均按后端同等规则脱敏；补充前端 URL 脱敏测试。
+- [x] **[P1] 统一整数输入校验与后端范围校验**
+  - DNS 的 `fake-ip-ttl` / `listen-routing-mark` / `cache-max-size`，Advanced 的 routing-mark/Keep-Alive/Geo 间隔/NTP 端口与间隔，Sources 的 interval/timeout/size-limit/routing-mark，Overview 的 Geo 间隔，Proxies 的测速超时均存在 `parseInt` 截断或静默转 0/默认值的问题。
+  - `/service` 更新与 `PATCH /configs` 的数值范围校验也不完整；例如 Geo 自动更新开启且间隔为 0 时，`RegisterGeoUpdater` 只记日志并退出。
+  - 验收：前端统一复用严格整数解析并阻止非法输入；后端校验所有可写数值范围；Geo 自动更新开启时 interval 至少为 1；错误信息能定位到具体字段。
+
+### 6.2 P2：底层已有字段与 API 能力贯通
+
+- [x] **[P2] TUN 端口排除字段接入 API 与 Settings**
+  - 底层 `RawTun` / `LC.Tun` / `parseTun` 已支持 `exclude-src-port`、`exclude-src-port-range`、`exclude-dst-port`、`exclude-dst-port-range`；补齐 `tunSchema`、`TunConfig`、Settings 表单与持久化。
+  - 验收：四个字段可查看、编辑、保存、恢复跟随配置源，并通过配置解析校验与 API 往返测试。
+- [x] **[P2] TUIC 扩展字段接入 API 与 Settings**
+  - 补齐 `client-auth-type`、`client-auth-cert`、`ech-key`、`max-datagram-frame-size`、`mux-option` 到 `tuicServerSchema`、`TuicServerConfig`、Settings TUIC 表单；`mux-option` 提供 JSON 或分组表单编辑。
+  - 验收：字段可保存并实际传入 `LC.TuicServer`；提供 partial patch 不丢失字段的测试。
+- [x] **[P2] DNS 字段与状态接口补齐**
+  - 暴露 `ipv6-timeout`、`proxy-server-nameserver-policy`；同步补齐 `/dns/status` 返回字段，并统一 `direct-follow-policy` 与 `direct-nameserver-follow-policy` 的命名。
+  - 验收：DNS 表单可编辑两个新字段，状态接口与 `RawDNS` 字段一致，旧字段名按兼容策略处理。
+- [x] **[P2] 配置 diff / validate 的 payload 与 path 能力接入前端**
+  - 后端 `POST /configs/diff` 与 `POST /configs/validate` 已支持 `payload`、`path`；Settings 的临时 YAML/指定文件加载、Sources 本地内容编辑目前未使用差异确认。
+  - 验收：应用临时 YAML、从文件加载、保存本地源内容前可按需展示与当前运行配置的差异；解析/差异失败时明确提示且不阻断用户修正；Sources 内容编辑关闭前检查未保存状态。
+- [x] **[P2] Provider 级健康检查支持自定义参数**
+  - 单节点 `/proxies/{name}/delay` 与 provider 节点 healthcheck 已支持 `url` / `timeout` / `expected`；provider 级 `/providers/proxies/{providerName}/healthcheck` 尚未解析查询参数，前端也只有固定触发按钮。
+  - 验收：Provider 级健康检查支持可选 `url`、`timeout`、`expected`，并与单节点语义一致；考虑将长耗时健康检查改为后台任务并立即返回任务状态。
+- [x] **[P2] 子规则组统计与禁用能力**
+  - 当前 `parseRules` 仅包装顶层规则，`getRules` 返回的 `subRules` 没有 `extra`，Rules 页子规则表格只读且无命中/未命中统计。
+  - 验收：明确产品是否要求子规则独立统计/启停；若需要，后端包装子规则并支持稳定键禁用与窗口统计，前端展示开关与命中数据。
+- [x] **[P3] Connections 按当前筛选批量关闭扩展**
+  - 当前 `DELETE /connections` 仅支持 `proxy` 与 `rule` 过滤条件；页面已明示搜索、进程、来源 IP、网络类型筛选不参与批量关闭。
+  - 验收：若产品需要“关闭当前筛选结果”，扩展后端过滤参数并与前端当前筛选保持一致；否则保留明确提示即可。
+
+### 6.3 P2：页面健壮性、状态同步与可观测性
+
+- [x] **[P2] DNS 编辑体验、Fake-IP 联动与分页**
+  - 修复展开/收起 DNS 配置时无条件 `syncDnsForm` 覆盖未保存编辑的问题；保存/恢复 DNS 后刷新 Fake-IP 映射；Fake-IP 列表支持后端上限 1000 的分页或加载更多。
+  - 验收：折叠再展开不丢失未保存编辑；保存 DNS 后 Fake-IP 卡片状态同步刷新；列表数量与后端 `total`/limit 一致。
+- [x] **[P2] Geo 自动更新文案修正**
+  - Overview 与 Diagnostics 仍写“下次内核启动时注册/生效”，实际后端已支持运行时重建 Geo 更新任务。
+  - 验收：文案更新为“保存后立即重建/生效”，状态展示与实际任务注册状态一致。
+- [x] **[P2] Overview 重载差异源与 Settings 对齐**
+  - Overview 重载确认使用 `currentConfigSource || activeConfigSource`，而 `/configs/reset` 重载 active source；在远程源失败回退本地 fallback 时，差异可能与实际重载对象不一致。Settings 使用 `active` 并处理 explicit。
+  - 验收：Overview 使用 `activeConfigSource` 计算差异，显式模式显示明确提示；fallback 场景差异与实际重载目标一致。
+- [x] **[P2] Experimental 配置生效性修复**
+  - `experimental.fingerprints` 可编辑但 `parseExperimental` 完全忽略；QUIC GSO/ECN 开关在开启时会把对应环境变量设为 `true`，但关闭时没有清除/设回 false，运行中关闭可能不生效。
+  - 验收：明确 fingerprints 语义并实现或从 UI/Types/Schema 移除；QUIC 开关关闭时显式清除环境变量或通过运行时配置控制。
+- [x] **[P2] 列表页请求错误状态**
+  - Rules、Providers、Sources 请求失败时未展示 `poll.error`，直接落入“暂无规则/Provider/配置源”空状态；DNS `/service` 加载失败被静默忽略。
+  - 验收：请求失败显示错误卡片与重试入口；已有旧数据时显示“刷新失败，数据可能已过期”。
+- [x] **[P2] 结构化日志字段解析增强**
+  - `splitStructuredLog` 当前只提取 `[module]`，大量 `key=value` 风格日志（如 `rAddr=... lAddr=...`、`packetLength=...`、`prefixes=... routes=...`）未被拆为 `fields`，影响日志字段搜索、展示与导出。
+  - 验收：在保持普通日志不被误拆的前提下解析常见 `key=value`/引号值，覆盖边界测试。
+- [x] **[P2] Overview Top 规则跳转与零命中展示**
+  - Top 规则点击使用 `item.target` 搜索，容易匹配大量同目标规则而非目标规则；后端 Top 列表未过滤 0 命中规则，无命中时不会进入空状态。
+  - 验收：点击可定位到对应规则（按 index 高亮或按 payload/完整规则搜索）；0 命中时不展示伪 Top 排名或明确显示暂无命中。
+- [x] **[P2] 低优先级状态同步修复**
+  - Sources 删除配置源后派发 `mihomo-backups-changed`，刷新自动生成的删除前备份；
+  - Connections 关闭当前连接后关闭/更新详情弹窗，避免展示过期数据；
+  - AppContext 在内核重启/重连恢复后重新拉取 `/version`，更新运行时长与 PID；
+  - Settings 调试接口 401 走全局重新认证；Audit 搜索增加防抖。
+
+### 6.4 后端 API、契约与校验收口
+
+- [x] **[P2] 校验并修复安全诊断的 Unix/Pipe 建议**
+  - 复盘记录已声明“仅配置 Unix/Pipe 时不再给出无效 secret 建议”，但当前 `buildHealthReport` 仍对仅 Unix/Pipe 控制面给出 secret 建议，前端也对 Unix/Pipe 显示“未设置密钥”危险徽标。
+  - 验收：按最终产品语义统一后端建议与前端徽标；补充 Unix/Pipe-only 诊断测试。
+- [x] **[P2] 清理无效与不一致的 API 契约**
+  - `configSchema` 中 `tcptun-config` / `udptun-config` 被 JSON 接受但无任何处理，返回 204 却静默忽略；建议移除或实现；
+  - `ConfigSummary.subRuleCount` 实际为子规则组数，`RuleCheckDiagnostics.subRuleCount` 为子规则条数且 total 含子规则；建议拆分命名或补充字段；
+  - `queryDNS` 对空 `name` 未显式校验，应返回 400。
+- [x] **[P2] 复盘已有能力参数与分页利用**
+  - Audit 支持 `action` 过滤与最高 500 条，页面固定 200 条且无 action 过滤/分页；
+  - Connections 历史接口最高 200 条，页面固定 50 条；
+  - DNS Fake-IP 接口最高 1000 条，页面固定 200 条。
+  - 验收：根据数据量提供分页/加载更多或合理说明上限，并暴露已有过滤参数。
+- [x] **[P3] API 清理与可维护性（`clash-for-android` 按需求暂缓）**
+  - 明确 `/upgrade/geo` 与 `/configs/geo` 的主入口关系：Dashboard 使用 `/configs/geo` 为主入口，`/upgrade/geo` 保留为兼容别名并在路由处注释说明；
+  - 按需暴露 `clash-for-android` 字段（Android 产品需求确认后再做；本轮未暴露）；
+  - 评估 Provider 健康检查阻塞式接口的超时/异步化：保留无参数阻塞式契约兼容，自定义参数路径按超时与并发限制返回汇总结果，暂不引入后台任务契约；
+  - Modal 增加焦点循环与关闭后焦点恢复，补足键盘可访问性。
+
+### 建议迭代拆分
+
+| 批次 | 建议内容 | 核心验收 |
+|---|---|---|
+| 6A（安全与正确性） | 6.1 全部 P1：diff 完整性、explicit 模式保护、Settings dirty、WS 认证、URL 脱敏、数值校验 | 无误导性“无差异”/覆盖 CLI 配置/过期表单；非法数值不写入；认证失效可恢复 |
+| 6B（配置能力补齐） | 6.2：TUN/TUIC/DNS 字段、diff payload/path 预览、Provider/子规则能力；6.3 中 DNS/Geo/Experimental | 底层已有字段均可在 UI/API 闭环配置并验证生效；配置确认链路完整 |
+| 6C（健壮性与体验） | 6.3 其余项、6.4 契约收口、P3 清理 | 错误明确可见、状态同步、API 命名/校验一致、测试与文档更新 |
+
+---
+
 ## 迭代建议
 
 1. **每轮迭代选 2-4 个相互关联的能力**，例如：
@@ -279,3 +391,4 @@
 | 阶段 4 | 可观测性、诊断、规则持久化增强 | 已完成 | 当前迭代 |
 | 阶段 5 | 运维操作、审计与安全检查（内核侧）；客户端/启动器 OS 集成待独立实现 | 内核侧已完成 | 当前迭代 |
 | 复盘修复 | 基线 / 阶段 1-5 代码复盘、边界与安全修复 | 已完成 | 本次迭代 |
+| 阶段 6 | Dashboard 深度分析问题：P1 安全/状态一致性、底层字段补齐、API 契约与体验优化（`clash-for-android` 按需求暂缓） | 已完成 | 当前迭代 |

@@ -16,6 +16,7 @@ import (
 	"github.com/metacubex/mihomo/component/configsource"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	LC "github.com/metacubex/mihomo/listener/config"
 )
 
 const diffSampleLimit = 20
@@ -85,16 +86,29 @@ type DiffCandidate struct {
 
 // ConfigDiff is the API response for POST /configs/diff.
 type ConfigDiff struct {
-	Changed     bool           `json:"changed"`
-	Mode        ModeDiff       `json:"mode"`
-	Ports       SectionDiff    `json:"ports"`
-	Tun         SectionDiff    `json:"tun"`
-	DNS         SectionDiff    `json:"dns"`
-	Proxies     NamedListDiff  `json:"proxies"`
-	ProxyGroups NamedListDiff  `json:"proxyGroups"`
-	Rules       NamedListDiff  `json:"rules"`
-	Providers   ProviderDiff   `json:"providers"`
-	Candidate   *DiffCandidate `json:"candidate,omitempty"`
+	Changed      bool           `json:"changed"`
+	Mode         ModeDiff       `json:"mode"`
+	Ports        SectionDiff    `json:"ports"`
+	General      SectionDiff    `json:"general"`
+	Tun          SectionDiff    `json:"tun"`
+	DNS          SectionDiff    `json:"dns"`
+	Sniffer      SectionDiff    `json:"sniffer"`
+	IPTables     SectionDiff    `json:"iptables"`
+	NTP          SectionDiff    `json:"ntp"`
+	GeoXUrl      SectionDiff    `json:"geoxUrl"`
+	Experimental SectionDiff    `json:"experimental"`
+	Profile      SectionDiff    `json:"profile"`
+	TuicServer   SectionDiff    `json:"tuicServer"`
+	TLS          SectionDiff    `json:"tls"`
+	Hosts        NamedListDiff  `json:"hosts"`
+	Listeners    NamedListDiff  `json:"listeners"`
+	Tunnels      NamedListDiff  `json:"tunnels"`
+	SubRules     NamedListDiff  `json:"subRules"`
+	Proxies      NamedListDiff  `json:"proxies"`
+	ProxyGroups  NamedListDiff  `json:"proxyGroups"`
+	Rules        NamedListDiff  `json:"rules"`
+	Providers    ProviderDiff   `json:"providers"`
+	Candidate    *DiffCandidate `json:"candidate,omitempty"`
 }
 
 func canonicalJSON(value any) string {
@@ -144,6 +158,207 @@ func sectionFromPairs(pairs []struct {
 		}
 	}
 	return SectionDiff{Changed: len(fields) > 0, Fields: fields}
+}
+
+func structToMap(value any) map[string]any {
+	buf, err := json.Marshal(value)
+	if err != nil {
+		return map[string]any{}
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(buf, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func isSensitiveDiffField(field string) bool {
+	lower := strings.ToLower(field)
+	for _, token := range []string{
+		"secret", "password", "passwd", "token", "private-key", "authentication",
+		"users", "certificate", "client-auth-cert", "custom-certifactes", "ech-key",
+		"ss-config", "vmess-config",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func diffDisplayValue(field string, value any) any {
+	if value == nil {
+		return nil
+	}
+	if !isSensitiveDiffField(field) {
+		return value
+	}
+	switch typed := value.(type) {
+	case string:
+		if typed == "" {
+			return ""
+		}
+		return "***"
+	case map[string]any:
+		if len(typed) == 0 {
+			return typed
+		}
+		return "***"
+	case []any:
+		if len(typed) == 0 {
+			return typed
+		}
+		return "***"
+	default:
+		return "***"
+	}
+}
+
+// sectionFromStructs compares two structs by their JSON representation so new
+// fields are covered without maintaining a parallel field list.
+func sectionFromStructs(from, to any) SectionDiff {
+	fromMap := structToMap(from)
+	toMap := structToMap(to)
+	keySet := make(map[string]struct{}, len(fromMap)+len(toMap))
+	for key := range fromMap {
+		keySet[key] = struct{}{}
+	}
+	for key := range toMap {
+		keySet[key] = struct{}{}
+	}
+	keys := make([]string, 0, len(keySet))
+	for key := range keySet {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	fields := make([]FieldChange, 0)
+	for _, key := range keys {
+		fromValue, fromExists := fromMap[key]
+		toValue, toExists := toMap[key]
+		if !fromExists {
+			fromValue = nil
+		}
+		if !toExists {
+			toValue = nil
+		}
+		if !valuesEqual(fromValue, toValue) {
+			fields = append(fields, FieldChange{
+				Field: key,
+				From:  diffDisplayValue(key, fromValue),
+				To:    diffDisplayValue(key, toValue),
+			})
+		}
+	}
+	return SectionDiff{Changed: len(fields) > 0, Fields: fields}
+}
+
+func generalDiffMap(raw *config.RawConfig) map[string]any {
+	return map[string]any{
+		"ss-config":                        raw.ShadowSocksConfig,
+		"vmess-config":                     raw.VmessConfig,
+		"inbound-tfo":                      raw.InboundTfo,
+		"inbound-mptcp":                    raw.InboundMPTCP,
+		"authentication":                   raw.Authentication,
+		"skip-auth-prefixes":               raw.SkipAuthPrefixes,
+		"lan-allowed-ips":                  raw.LanAllowedIPs,
+		"lan-disallowed-ips":               raw.LanDisAllowedIPs,
+		"allow-lan":                        raw.AllowLan,
+		"bind-address":                     raw.BindAddress,
+		"unified-delay":                    raw.UnifiedDelay,
+		"log-level":                        raw.LogLevel.String(),
+		"ipv6":                             raw.IPv6,
+		"interface-name":                   raw.Interface,
+		"routing-mark":                     raw.RoutingMark,
+		"geo-auto-update":                  raw.GeoAutoUpdate,
+		"geo-update-interval":              raw.GeoUpdateInterval,
+		"geodata-mode":                     raw.GeodataMode,
+		"geodata-loader":                   raw.GeodataLoader,
+		"geosite-matcher":                  raw.GeositeMatcher,
+		"tcp-concurrent":                   raw.TCPConcurrent,
+		"find-process-mode":                raw.FindProcessMode,
+		"global-client-fingerprint":        raw.GlobalClientFingerprint,
+		"global-ua":                        raw.GlobalUA,
+		"etag-support":                     raw.ETagSupport,
+		"keep-alive-idle":                  raw.KeepAliveIdle,
+		"keep-alive-interval":              raw.KeepAliveInterval,
+		"disable-keep-alive":               raw.DisableKeepAlive,
+		"external-controller":              raw.ExternalController,
+		"external-controller-routing-mark": raw.ExternalControllerRoutingMark,
+		"external-controller-pipe":         raw.ExternalControllerPipe,
+		"external-controller-unix":         raw.ExternalControllerUnix,
+		"external-controller-tls":          raw.ExternalControllerTLS,
+		"external-controller-cors":         raw.ExternalControllerCors,
+		"external-ui":                      raw.ExternalUI,
+		"external-ui-url":                  raw.ExternalUIURL,
+		"external-ui-name":                 raw.ExternalUIName,
+		"external-doh-server":              raw.ExternalDohServer,
+		"secret":                           raw.Secret,
+		"clash-for-android":                raw.ClashForAndroid,
+	}
+}
+
+func diffAnyMap(fromMap, toMap map[string]any) NamedListDiff {
+	if fromMap == nil {
+		fromMap = map[string]any{}
+	}
+	if toMap == nil {
+		toMap = map[string]any{}
+	}
+	fromKeys := make([]string, 0, len(fromMap))
+	for key := range fromMap {
+		fromKeys = append(fromKeys, key)
+	}
+	toKeys := make([]string, 0, len(toMap))
+	for key := range toMap {
+		toKeys = append(toKeys, key)
+	}
+	sort.Strings(fromKeys)
+	sort.Strings(toKeys)
+	diff := NamedListDiff{FromCount: len(fromMap), ToCount: len(toMap)}
+	for _, key := range toKeys {
+		fromValue, exists := fromMap[key]
+		if !exists {
+			diff.AddedCount++
+			if len(diff.Added) < diffSampleLimit {
+				diff.Added = append(diff.Added, key)
+			}
+			continue
+		}
+		if !valuesEqual(fromValue, toMap[key]) {
+			diff.ChangedCount++
+			if len(diff.Changed) < diffSampleLimit {
+				diff.Changed = append(diff.Changed, key)
+			}
+		}
+	}
+	for _, key := range fromKeys {
+		if _, exists := toMap[key]; !exists {
+			diff.RemovedCount++
+			if len(diff.Removed) < diffSampleLimit {
+				diff.Removed = append(diff.Removed, key)
+			}
+		}
+	}
+	return diff
+}
+
+func stringSliceMapToAny(in map[string][]string) map[string]any {
+	out := make(map[string]any, len(in))
+	for key, values := range in {
+		out[key] = values
+	}
+	return out
+}
+
+func tunnelMaps(tunnels []LC.Tunnel) []map[string]any {
+	out := make([]map[string]any, 0, len(tunnels))
+	for _, tunnel := range tunnels {
+		item := structToMap(tunnel)
+		name := fmt.Sprintf("%s %s -> %s", strings.Join(tunnel.Network, "/"), tunnel.Address, tunnel.Target)
+		item["name"] = name
+		out = append(out, item)
+	}
+	return out
 }
 
 func namedMapsFromList(list []map[string]any) ([]string, map[string]string) {
@@ -296,52 +511,24 @@ func buildConfigDiff(from, to *config.RawConfig) *ConfigDiff {
 		{"mixed-port", from.MixedPort, to.MixedPort},
 	})
 
-	diff.Tun = sectionFromPairs([]struct {
-		field string
-		from  any
-		to    any
-	}{
-		{"enable", from.Tun.Enable, to.Tun.Enable},
-		{"device", from.Tun.Device, to.Tun.Device},
-		{"stack", from.Tun.Stack, to.Tun.Stack},
-		{"dns-mode", from.Tun.DNSMode, to.Tun.DNSMode},
-		{"dns-hijack", from.Tun.DNSHijack, to.Tun.DNSHijack},
-		{"auto-route", from.Tun.AutoRoute, to.Tun.AutoRoute},
-		{"auto-detect-interface", from.Tun.AutoDetectInterface, to.Tun.AutoDetectInterface},
-		{"strict-route", from.Tun.StrictRoute, to.Tun.StrictRoute},
-		{"auto-redirect", from.Tun.AutoRedirect, to.Tun.AutoRedirect},
-		{"mtu", from.Tun.MTU, to.Tun.MTU},
-		{"inet6-address", from.Tun.Inet6Address, to.Tun.Inet6Address},
-		{"route-address", from.Tun.RouteAddress, to.Tun.RouteAddress},
-		{"route-exclude-address", from.Tun.RouteExcludeAddress, to.Tun.RouteExcludeAddress},
-	})
+	// Compare whole sections by JSON representation so all supported fields,
+	// including future additions, are covered by the confirmation diff.
+	diff.General = sectionFromStructs(generalDiffMap(from), generalDiffMap(to))
+	diff.Tun = sectionFromStructs(from.Tun, to.Tun)
+	diff.DNS = sectionFromStructs(from.DNS, to.DNS)
+	diff.Sniffer = sectionFromStructs(from.Sniffer, to.Sniffer)
+	diff.IPTables = sectionFromStructs(from.IPTables, to.IPTables)
+	diff.NTP = sectionFromStructs(from.NTP, to.NTP)
+	diff.GeoXUrl = sectionFromStructs(from.GeoXUrl, to.GeoXUrl)
+	diff.Experimental = sectionFromStructs(from.Experimental, to.Experimental)
+	diff.Profile = sectionFromStructs(from.Profile, to.Profile)
+	diff.TuicServer = sectionFromStructs(from.TuicServer, to.TuicServer)
+	diff.TLS = sectionFromStructs(from.TLS, to.TLS)
 
-	diff.DNS = sectionFromPairs([]struct {
-		field string
-		from  any
-		to    any
-	}{
-		{"enable", from.DNS.Enable, to.DNS.Enable},
-		{"enhanced-mode", from.DNS.EnhancedMode, to.DNS.EnhancedMode},
-		{"nameserver", from.DNS.NameServer, to.DNS.NameServer},
-		{"fallback", from.DNS.Fallback, to.DNS.Fallback},
-		{"default-nameserver", from.DNS.DefaultNameserver, to.DNS.DefaultNameserver},
-		{"nameserver-policy", from.DNS.NameServerPolicy, to.DNS.NameServerPolicy},
-		{"proxy-server-nameserver", from.DNS.ProxyServerNameserver, to.DNS.ProxyServerNameserver},
-		{"direct-nameserver", from.DNS.DirectNameServer, to.DNS.DirectNameServer},
-		{"fake-ip-range", from.DNS.FakeIPRange, to.DNS.FakeIPRange},
-		{"fake-ip-range6", from.DNS.FakeIPRange6, to.DNS.FakeIPRange6},
-		{"fake-ip-filter", from.DNS.FakeIPFilter, to.DNS.FakeIPFilter},
-		{"fake-ip-filter-mode", from.DNS.FakeIPFilterMode, to.DNS.FakeIPFilterMode},
-		{"fake-ip-ttl", from.DNS.FakeIPTTL, to.DNS.FakeIPTTL},
-		{"listen", from.DNS.Listen, to.DNS.Listen},
-		{"cache-algorithm", from.DNS.CacheAlgorithm, to.DNS.CacheAlgorithm},
-		{"cache-max-size", from.DNS.CacheMaxSize, to.DNS.CacheMaxSize},
-		{"prefer-h3", from.DNS.PreferH3, to.DNS.PreferH3},
-		{"ipv6", from.DNS.IPv6, to.DNS.IPv6},
-		{"respect-rules", from.DNS.RespectRules, to.DNS.RespectRules},
-	})
-
+	diff.Hosts = diffAnyMap(from.Hosts, to.Hosts)
+	diff.Listeners = diffNamedMaps(from.Listeners, to.Listeners)
+	diff.Tunnels = diffNamedMaps(tunnelMaps(from.Tunnels), tunnelMaps(to.Tunnels))
+	diff.SubRules = diffAnyMap(stringSliceMapToAny(from.SubRules), stringSliceMapToAny(to.SubRules))
 	diff.Proxies = diffNamedMaps(from.Proxy, to.Proxy)
 	diff.ProxyGroups = diffNamedMaps(from.ProxyGroup, to.ProxyGroup)
 	diff.Rules = diffRules(from.Rule, to.Rule)
@@ -350,9 +537,14 @@ func buildConfigDiff(from, to *config.RawConfig) *ConfigDiff {
 		RuleProviders:  diffConfigMaps(from.RuleProvider, to.RuleProvider),
 	}
 
-	diff.Changed = diff.Mode.Changed || diff.Ports.Changed || diff.Tun.Changed || diff.DNS.Changed ||
-		diff.Proxies.hasChanges() || diff.ProxyGroups.hasChanges() || diff.Rules.hasChanges() ||
-		diff.Providers.ProxyProviders.hasChanges() || diff.Providers.RuleProviders.hasChanges()
+	diff.Changed = diff.Mode.Changed || diff.Ports.Changed || diff.General.Changed ||
+		diff.Tun.Changed || diff.DNS.Changed || diff.Sniffer.Changed || diff.IPTables.Changed ||
+		diff.NTP.Changed || diff.GeoXUrl.Changed || diff.Experimental.Changed ||
+		diff.Profile.Changed || diff.TuicServer.Changed || diff.TLS.Changed ||
+		diff.Hosts.hasChanges() || diff.Listeners.hasChanges() || diff.Tunnels.hasChanges() ||
+		diff.SubRules.hasChanges() || diff.Proxies.hasChanges() || diff.ProxyGroups.hasChanges() ||
+		diff.Rules.hasChanges() || diff.Providers.ProxyProviders.hasChanges() ||
+		diff.Providers.RuleProviders.hasChanges()
 	return diff
 }
 

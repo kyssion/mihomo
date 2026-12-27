@@ -25,6 +25,7 @@ import {
   isGroupType,
   isSelectableGroup,
   lastDelay,
+  parseIntegerField,
 } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
@@ -180,10 +181,17 @@ export function ProxiesPage() {
 
   const testOptions = useMemo(() => {
     const customUrl = testUrl.trim();
-    const parsedTimeout = Number.parseInt(testTimeout, 10);
-    const timeout = Number.isFinite(parsedTimeout) && parsedTimeout >= 100 ? parsedTimeout : 5000;
+    let timeout = 5000;
+    let timeoutError = '';
+    if (testTimeout.trim()) {
+      try {
+        timeout = parseIntegerField('测速超时', testTimeout, 100, 3600000);
+      } catch (err) {
+        timeoutError = (err as Error).message;
+      }
+    }
     const expected = testExpected.trim();
-    return { customUrl, timeout, expected };
+    return { customUrl, timeout, timeoutError, expected };
   }, [testUrl, testTimeout, testExpected]);
 
   const delayQuery = (url: string, extra = '') => {
@@ -192,6 +200,10 @@ export function ProxiesPage() {
   };
 
   const testProxy = async (name: string, url?: string, silent = false) => {
+    if (testOptions.timeoutError) {
+      if (!silent) toast(testOptions.timeoutError, 'error');
+      return;
+    }
     const key = `proxy:${name}`;
     setTesting((prev) => ({ ...prev, [key]: true }));
     try {
@@ -213,6 +225,10 @@ export function ProxiesPage() {
   };
 
   const testGroup = async (group: Proxy, silent = false) => {
+    if (testOptions.timeoutError) {
+      if (!silent) toast(testOptions.timeoutError, 'error');
+      return false;
+    }
     const key = `group:${group.name}`;
     const url = testOptions.customUrl || group.testUrl || DEFAULT_TEST_URL;
     setTesting((prev) => ({ ...prev, [key]: true }));
@@ -243,6 +259,10 @@ export function ProxiesPage() {
   };
 
   const testAllGroups = async () => {
+    if (testOptions.timeoutError) {
+      toast(testOptions.timeoutError, 'error');
+      return;
+    }
     setTestingAll(true);
     let success = 0;
     let failed = 0;
@@ -322,9 +342,12 @@ export function ProxiesPage() {
                 placeholder={DEFAULT_TEST_URL}
               />
             </Field>
-            <Field label="超时（毫秒）" hint="默认 5000ms，最小 100ms">
+            <Field
+              label="超时（毫秒）"
+              hint={testOptions.timeoutError || '默认 5000ms，范围 100-3600000ms'}
+            >
               <input
-                className="input"
+                className={classNames('input', testOptions.timeoutError && 'input-error')}
                 inputMode="numeric"
                 value={testTimeout}
                 onChange={(event) => setTestTimeout(event.target.value)}

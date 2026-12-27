@@ -17,7 +17,15 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useLocalStorage, usePoll } from '../lib/hooks';
-import { DNS_STATUS_NAMES, RR_TYPE_NAMES, classNames, formatDateTime, formatRelative, splitLines } from '../lib/format';
+import {
+  DNS_STATUS_NAMES,
+  RR_TYPE_NAMES,
+  classNames,
+  formatDateTime,
+  formatRelative,
+  parseIntegerField,
+  splitLines,
+} from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Spinner, SwitchRow } from '../components/ui';
 import type { DNSRecord, DNSResponse, DNSStatus, DnsConfig, FakeIPResponse, ServiceResponse } from '../types';
@@ -66,7 +74,9 @@ interface DnsForm {
   fallback: string;
   defaultNameserver: string;
   proxyServerNameserver: string;
+  proxyServerPolicy: string;
   directNameserver: string;
+  ipv6Timeout: string;
   listen: string;
   listenRoutingMark: string;
   cacheAlgorithm: string;
@@ -126,13 +136,11 @@ function joinLines(values: string[] | null | undefined): string {
   return (values ?? []).join('\n');
 }
 
-function toNumber(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) ? parsed : 0;
+function policyToText(policy: Record<string, unknown> | null | undefined): string {
+  return policy && typeof policy === 'object' && Object.keys(policy).length > 0 ? JSON.stringify(policy, null, 2) : '';
 }
 
 function dnsFormFrom(base: DnsConfig): DnsForm {
-  const policy = base['nameserver-policy'];
   return {
     enable: !!base.enable,
     enhancedMode: base['enhanced-mode'] || 'redir-host',
@@ -146,7 +154,9 @@ function dnsFormFrom(base: DnsConfig): DnsForm {
     fallback: joinLines(base.fallback),
     defaultNameserver: joinLines(base['default-nameserver']),
     proxyServerNameserver: joinLines(base['proxy-server-nameserver']),
+    proxyServerPolicy: policyToText(base['proxy-server-nameserver-policy']),
     directNameserver: joinLines(base['direct-nameserver']),
+    ipv6Timeout: String(base['ipv6-timeout'] ?? 100),
     listen: base.listen ?? '',
     listenRoutingMark: String(base['listen-routing-mark'] ?? 0),
     cacheAlgorithm: base['cache-algorithm'] ?? '',
@@ -158,7 +168,7 @@ function dnsFormFrom(base: DnsConfig): DnsForm {
     respectRules: !!base['respect-rules'],
     fallbackLazyQuery: !!base['fallback-lazy-query'],
     directFollowPolicy: !!base['direct-nameserver-follow-policy'],
-    nameserverPolicy: policy && typeof policy === 'object' && Object.keys(policy).length > 0 ? JSON.stringify(policy, null, 2) : '',
+    nameserverPolicy: policyToText(base['nameserver-policy']),
     fallbackFilterGeoip: base['fallback-filter']?.geoip !== false,
     fallbackFilterGeoipCode: base['fallback-filter']?.['geoip-code'] ?? 'CN',
     fallbackFilterIpcidr: joinLines(base['fallback-filter']?.ipcidr),
@@ -214,12 +224,15 @@ export function DNSPage() {
   const [busy, setBusy] = useState<string | null>(null);
 
   const [serviceInfo, setServiceInfo] = useState<ServiceResponse | null>(null);
+  const [serviceError, setServiceError] = useState('');
   const [dnsBase, setDnsBase] = useState<DnsConfig>(DEFAULT_DNS);
   const [dnsForm, setDnsForm] = useState<DnsForm>(() => dnsFormFrom(DEFAULT_DNS));
   const [showDnsConfig, setShowDnsConfig] = useState(false);
   const [showDnsAdvanced, setShowDnsAdvanced] = useState(false);
   const [applyAfterSave, setApplyAfterSave] = useState(true);
   const [dnsPolicyError, setDnsPolicyError] = useState('');
+  const [dnsProxyPolicyError, setDnsProxyPolicyError] = useState('');
+  const [fakeLimit, setFakeLimit] = useState(200);
   const [history, setHistory] = useLocalStorage<DnsHistoryItem[]>('mihomo.dns.history', []);
   const [favorites, setFavorites] = useLocalStorage<DnsFavorite[]>('mihomo.dns.favorites', []);
   const [fakeQuery, setFakeQuery] = useState('');
@@ -237,24 +250,26 @@ export function DNSPage() {
     setDnsBase(base);
     setDnsForm(dnsFormFrom(base));
     setDnsPolicyError('');
+    setDnsProxyPolicyError('');
   };
 
   const loadService = async (syncForm = false) => {
     try {
       const data = await api.get<ServiceResponse>('/service');
       setServiceInfo(data);
+      setServiceError('');
       if (syncForm) syncDnsForm(data);
-    } catch {
-      // keep last known state; query page still works
+    } catch (err) {
+      setServiceError((err as Error).message || '加载 DNS 服务配置失败');
     }
   };
 
-  const loadFakeIP = async (queryValue = fakeQuery) => {
+  const loadFakeIP = async (queryValue = fakeQuery, limit = fakeLimit) => {
     setFakeLoading(true);
     setFakeError('');
     try {
       const data = await api.get<FakeIPResponse>(
-        `/dns/fakeip?query=${encodeURIComponent(queryValue.trim())}&limit=200`,
+        `/dns/fakeip?query=${encodeURIComponent(queryValue.trim())}&limit=${limit}`,
       );
       setFakeData(data);
     } catch (err) {
@@ -262,6 +277,12 @@ export function DNSPage() {
     } finally {
       setFakeLoading(false);
     }
+  };
+
+  const loadMoreFakeIP = () => {
+    const nextLimit = Math.min(1000, fakeLimit + 200);
+    setFakeLimit(nextLimit);
+    void loadFakeIP(fakeQuery, nextLimit);
   };
 
   useEffect(() => {
@@ -283,9 +304,6 @@ export function DNSPage() {
   };
 
   const openDnsConfig = () => {
-    if (!showDnsConfig && serviceInfo) {
-      syncDnsForm(serviceInfo);
-    }
     setShowDnsConfig((value) => !value);
   };
 
@@ -296,23 +314,51 @@ export function DNSPage() {
       toast('DNS 配置尚未加载完成，请稍后重试', 'error');
       return;
     }
-    let policy: Record<string, unknown> | null = null;
-    const rawPolicy = dnsForm.nameserverPolicy.trim();
-    if (rawPolicy) {
+    const parsePolicyObject = (
+      label: string,
+      raw: string,
+      onError: (message: string) => void,
+    ): Record<string, unknown> | null | undefined => {
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
       try {
-        const parsed = JSON.parse(rawPolicy);
+        const parsed = JSON.parse(trimmed);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           throw new Error('必须是 JSON 对象');
         }
-        policy = parsed as Record<string, unknown>;
+        return parsed as Record<string, unknown>;
       } catch (err) {
-        const message = `nameserver-policy 不是合法 JSON 对象：${(err as Error).message}`;
-        setDnsPolicyError(message);
+        const message = `${label} 不是合法 JSON 对象：${(err as Error).message}`;
+        onError(message);
         toast(message, 'error');
-        return;
+        return undefined;
       }
-    }
+    };
+    const policy = parsePolicyObject('nameserver-policy', dnsForm.nameserverPolicy, setDnsPolicyError);
+    if (policy === undefined) return;
     setDnsPolicyError('');
+    const proxyPolicy = parsePolicyObject(
+      'proxy-server-nameserver-policy',
+      dnsForm.proxyServerPolicy,
+      setDnsProxyPolicyError,
+    );
+    if (proxyPolicy === undefined) return;
+    setDnsProxyPolicyError('');
+
+    let fakeIpTtl: number;
+    let listenRoutingMark: number;
+    let cacheMaxSize: number;
+    let ipv6Timeout: number;
+    try {
+      fakeIpTtl = parseIntegerField('Fake-IP TTL', dnsForm.fakeIpTtl, 0, 2147483647);
+      listenRoutingMark = parseIntegerField('DNS 监听路由标记', dnsForm.listenRoutingMark, 0, 4294967295);
+      cacheMaxSize = parseIntegerField('缓存最大条数', dnsForm.cacheMaxSize, 0, 2147483647);
+      ipv6Timeout = parseIntegerField('IPv6 超时（毫秒）', dnsForm.ipv6Timeout, 0, 4294967295);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
+
     const baseFilter = dnsBase['fallback-filter'] ?? DEFAULT_DNS['fallback-filter'];
     const payload: DnsConfig = {
       ...dnsBase,
@@ -323,20 +369,22 @@ export function DNSPage() {
       'fake-ip-filter': splitLines(dnsForm.fakeIpFilter),
       'fake-ip-filter-mode': dnsForm.fakeIpFilterMode,
       'fake-ip-disable-mapping': dnsForm.fakeIpDisableMapping,
-      'fake-ip-ttl': toNumber(dnsForm.fakeIpTtl),
+      'fake-ip-ttl': fakeIpTtl,
       nameserver: splitLines(dnsForm.nameserver),
       fallback: splitLines(dnsForm.fallback),
       'default-nameserver': splitLines(dnsForm.defaultNameserver),
       'proxy-server-nameserver': splitLines(dnsForm.proxyServerNameserver),
+      'proxy-server-nameserver-policy': proxyPolicy,
       'direct-nameserver': splitLines(dnsForm.directNameserver),
       'direct-nameserver-follow-policy': dnsForm.directFollowPolicy,
       'nameserver-policy': policy,
       listen: dnsForm.listen.trim(),
-      'listen-routing-mark': toNumber(dnsForm.listenRoutingMark),
+      'listen-routing-mark': listenRoutingMark,
       'cache-algorithm': dnsForm.cacheAlgorithm.trim(),
-      'cache-max-size': toNumber(dnsForm.cacheMaxSize),
+      'cache-max-size': cacheMaxSize,
       'prefer-h3': dnsForm.preferH3,
       ipv6: dnsForm.ipv6,
+      'ipv6-timeout': ipv6Timeout,
       'use-hosts': dnsForm.useHosts,
       'use-system-hosts': dnsForm.useSystemHosts,
       'respect-rules': dnsForm.respectRules,
@@ -356,6 +404,7 @@ export function DNSPage() {
       toast(applyAfterSave ? 'DNS 配置已保存并应用' : 'DNS 配置已保存（尚未应用到运行配置）', 'success');
       await loadService(true);
       statusPoll.refresh();
+      void loadFakeIP();
       if (applyAfterSave) await refreshConfig();
     } catch (err) {
       toast((err as Error).message || '保存 DNS 配置失败', 'error');
@@ -375,6 +424,7 @@ export function DNSPage() {
       toast('DNS 配置已恢复为跟随当前配置源', 'success');
       await loadService(true);
       statusPoll.refresh();
+      void loadFakeIP();
       await refreshConfig();
     } catch (err) {
       toast((err as Error).message || '恢复跟随配置源失败', 'error');
@@ -533,6 +583,14 @@ export function DNSPage() {
             <strong className="mono">{effectiveDns['fake-ip-range'] || '—'}</strong>
           </div>
         </div>
+        {serviceError && (
+          <div className="form-warning">
+            <span>加载 DNS 服务配置失败：{serviceError}</span>
+            <button type="button" className="link-btn" onClick={() => void loadService(true)}>
+              重试
+            </button>
+          </div>
+        )}
         {showDnsConfig && (
           <form className="settings-form dns-config-form" onSubmit={saveDnsConfig}>
             <div className="form-section">
@@ -639,8 +697,25 @@ export function DNSPage() {
                     spellCheck={false}
                   />
                 </Field>
+                <Field
+                  label="代理域名解析策略 (proxy-server-nameserver-policy)"
+                  hint="JSON 对象，需同时配置 proxy-server-nameserver"
+                >
+                  <textarea
+                    className={classNames('textarea textarea-sm code-textarea', dnsProxyPolicyError && 'input-error')}
+                    rows={4}
+                    value={dnsForm.proxyServerPolicy}
+                    onChange={(event) => {
+                      updateDns('proxyServerPolicy', event.target.value);
+                      setDnsProxyPolicyError('');
+                    }}
+                    placeholder={'{\n  "example.com": "223.5.5.5"\n}'}
+                    spellCheck={false}
+                  />
+                </Field>
               </div>
               {dnsPolicyError && <div className="form-error">{dnsPolicyError}</div>}
+              {dnsProxyPolicyError && <div className="form-error">{dnsProxyPolicyError}</div>}
             </div>
 
             <div className="form-section">
@@ -732,6 +807,14 @@ export function DNSPage() {
                       inputMode="numeric"
                       value={dnsForm.listenRoutingMark}
                       onChange={(event) => updateDns('listenRoutingMark', event.target.value)}
+                    />
+                  </Field>
+                  <Field label="IPv6 解析超时（毫秒）(ipv6-timeout)" hint="默认 100">
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      value={dnsForm.ipv6Timeout}
+                      onChange={(event) => updateDns('ipv6Timeout', event.target.value)}
                     />
                   </Field>
                   <Field label="Fallback CIDR 列表 (fallback-filter.ipcidr)" hint="每行一个 CIDR">
@@ -1185,6 +1268,14 @@ export function DNSPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {fakeData && fakeData.total > (fakeData.entries?.length ?? 0) && fakeLimit < 1000 && (
+          <div className="load-more">
+            <button type="button" className="btn btn-secondary" onClick={loadMoreFakeIP} disabled={fakeLoading}>
+              {fakeLoading ? <Spinner size={14} /> : null}
+              加载更多（已显示 {fakeData.entries?.length ?? 0} / {fakeData.total}）
+            </button>
           </div>
         )}
       </Card>

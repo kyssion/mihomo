@@ -73,8 +73,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshConfig = useCallback(async (): Promise<GeneralConfig | null> => {
     try {
-      const cfg = await api.get<GeneralConfig>('/configs');
+      const [cfg, versionInfo] = await Promise.all([
+        api.get<GeneralConfig>('/configs'),
+        api.get<VersionInfo>('/version').catch(() => null),
+      ]);
       setConfig(cfg);
+      if (versionInfo) setVersion(versionInfo);
       setUnauthorized(false);
       return cfg;
     } catch (err) {
@@ -93,14 +97,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.addEventListener('mihomo-unauthorized', onUnauthorized);
     return () => window.removeEventListener('mihomo-unauthorized', onUnauthorized);
   }, [refreshConfig]);
-
-  useEffect(() => {
-    if (!config || version) return;
-    api
-      .get<VersionInfo>('/version')
-      .then(setVersion)
-      .catch(() => {});
-  }, [config, version]);
 
   const patchConfig = useCallback(
     async (patch: Record<string, unknown>, successMessage = '已应用'): Promise<boolean> => {

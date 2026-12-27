@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -25,6 +25,41 @@ const CATEGORY_OPTIONS = [
   { value: 'storage', label: '持久化存储' },
   { value: 'maintenance', label: '维护操作' },
   { value: 'security', label: '安全' },
+];
+
+const ACTION_OPTIONS = [
+  { value: '', label: '全部操作' },
+  { value: 'config-source.activate', label: 'config-source.activate' },
+  { value: 'config-source.content.update', label: 'config-source.content.update' },
+  { value: 'config-source.refresh', label: 'config-source.refresh' },
+  { value: 'config-source.update', label: 'config-source.update' },
+  { value: 'config-source.delete', label: 'config-source.delete' },
+  { value: 'config-source.rename', label: 'config-source.rename' },
+  { value: 'config-source.test', label: 'config-source.test' },
+  { value: 'config.patch', label: 'config.patch' },
+  { value: 'config.apply', label: 'config.apply' },
+  { value: 'config.reload', label: 'config.reload' },
+  { value: 'service.update', label: 'service.update' },
+  { value: 'service.overrides.update', label: 'service.overrides.update' },
+  { value: 'provider.update', label: 'provider.update' },
+  { value: 'provider.config.update', label: 'provider.config.update' },
+  { value: 'proxy.select', label: 'proxy.select' },
+  { value: 'proxy.toggle', label: 'proxy.toggle' },
+  { value: 'proxy.unfix', label: 'proxy.unfix' },
+  { value: 'rule.disable', label: 'rule.disable' },
+  { value: 'rule.enable-all', label: 'rule.enable-all' },
+  { value: 'rule.reset-stats', label: 'rule.reset-stats' },
+  { value: 'backup.create', label: 'backup.create' },
+  { value: 'backup.restore', label: 'backup.restore' },
+  { value: 'backup.import', label: 'backup.import' },
+  { value: 'backup.delete', label: 'backup.delete' },
+  { value: 'storage.update', label: 'storage.update' },
+  { value: 'storage.delete', label: 'storage.delete' },
+  { value: 'maintenance.geo-update', label: 'maintenance.geo-update' },
+  { value: 'maintenance.ui-update', label: 'maintenance.ui-update' },
+  { value: 'maintenance.restart', label: 'maintenance.restart' },
+  { value: 'diagnostics.export', label: 'diagnostics.export' },
+  { value: 'cache.flush', label: 'cache.flush' },
 ];
 
 const CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
@@ -65,20 +100,29 @@ function AuditResultBadge({ entry }: { entry: AuditEntry }) {
 
 export function AuditPage() {
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [result, setResult] = useState('all');
+  const [action, setAction] = useState('');
+  const [limit, setLimit] = useState('200');
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const poll = usePoll<AuditResponse>(
     () => {
       const params = new URLSearchParams();
-      params.set('limit', '200');
+      params.set('limit', limit);
       if (category !== 'all') params.set('category', category);
       if (result !== 'all') params.set('result', result);
-      if (search.trim()) params.set('query', search.trim());
+      if (action) params.set('action', action);
+      if (debouncedSearch) params.set('query', debouncedSearch);
       return api.get<AuditResponse>(`/audit?${params.toString()}`);
     },
     10000,
-    [category, result, search],
+    [category, result, action, limit, debouncedSearch],
   );
 
   const entries = poll.data?.entries ?? [];
@@ -146,6 +190,17 @@ export function AuditPage() {
               <option value="ok">成功</option>
               <option value="error">失败</option>
             </select>
+            <select className="select" value={action} onChange={(event) => setAction(event.target.value)}>
+              {ACTION_OPTIONS.map((item) => (
+                <option key={item.value || 'all'} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <select className="select" value={limit} onChange={(event) => setLimit(event.target.value)}>
+              <option value="200">显示 200 条</option>
+              <option value="500">显示 500 条</option>
+            </select>
             <button
               type="button"
               className="btn btn-secondary"
@@ -160,7 +215,7 @@ export function AuditPage() {
 
         <div className="toolbar-status">
           <span className="dot dot-green" />
-          <span className="muted">每 10 秒自动刷新 · 按时间倒序显示最近 200 条匹配记录</span>
+          <span className="muted">每 10 秒自动刷新 · 按时间倒序显示最近 {limit} 条匹配记录</span>
         </div>
 
         {poll.loading && !poll.data ? (

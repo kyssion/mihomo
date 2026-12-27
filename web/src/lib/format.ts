@@ -14,19 +14,75 @@ export function formatRate(bytesPerSecond: number | null | undefined): string {
   return `${formatBytes(bytesPerSecond ?? 0, 1)}/s`;
 }
 
+function looksLikeTokenSegment(segment: string): boolean {
+  if (segment.length < 20) return false;
+  let hasLetter = false;
+  let hasDigit = false;
+  for (const char of segment) {
+    if ((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')) {
+      hasLetter = true;
+    } else if (char >= '0' && char <= '9') {
+      hasDigit = true;
+    } else if (char !== '-' && char !== '_' && char !== '~') {
+      return false;
+    }
+  }
+  if (hasLetter && hasDigit) return true;
+  return segment.length >= 32 && hasLetter && /^[0-9a-f]+$/i.test(segment);
+}
+
 export function maskURL(raw: string | undefined): string {
   if (!raw) return '';
   try {
     const url = new URL(raw);
-    if (url.search) url.search = '?***';
     if (url.username || url.password) {
       url.username = '';
       url.password = '';
+    }
+    if (url.search) {
+      const keys = Array.from(new Set(Array.from(url.searchParams.keys()))).sort();
+      url.search = keys.length > 0 ? `?${keys.map((key) => `${encodeURIComponent(key)}=***`).join('&')}` : '';
+    }
+    if (url.hash) url.hash = '***';
+    if (url.pathname && url.pathname !== '/') {
+      url.pathname = url.pathname
+        .split('/')
+        .map((segment) => {
+          let decoded = segment;
+          try {
+            decoded = decodeURIComponent(segment);
+          } catch {
+            // keep original segment when it is not valid percent-encoding
+          }
+          return looksLikeTokenSegment(decoded) ? '***' : segment;
+        })
+        .join('/');
     }
     return url.toString();
   } catch {
     return '<无效 URL>';
   }
+}
+
+export function parseIntegerField(
+  label: string,
+  value: string,
+  min = 0,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
+  const trimmed = value.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的整数`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的整数`);
+  }
+  return parsed;
+}
+
+export function parseNumberListField(label: string, value: string, min = 0, max = Number.MAX_SAFE_INTEGER): number[] {
+  return splitLines(value).map((item, index) => parseIntegerField(`${label} 第 ${index + 1} 项`, item, min, max));
 }
 
 export function formatUnixTimestamp(seconds: number | null | undefined): string {

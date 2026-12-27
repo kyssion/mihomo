@@ -16,6 +16,7 @@ import (
 	"github.com/metacubex/mihomo/hub/configmanager"
 	"github.com/metacubex/mihomo/hub/executor"
 	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/listener/sing"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 
@@ -52,8 +53,6 @@ type configSchema struct {
 	TuicServer        *tuicServerSchema        `json:"tuic-server"`
 	ShadowSocksConfig *string                  `json:"ss-config"`
 	VmessConfig       *string                  `json:"vmess-config"`
-	TcptunConfig      *string                  `json:"tcptun-config"`
-	UdptunConfig      *string                  `json:"udptun-config"`
 	AllowLan          *bool                    `json:"allow-lan"`
 	SkipAuthPrefixes  *[]netip.Prefix          `json:"skip-auth-prefixes"`
 	LanAllowedIPs     *[]netip.Prefix          `json:"lan-allowed-ips"`
@@ -141,6 +140,10 @@ type tunSchema struct {
 	IncludeUIDRange                       *[]string       `yaml:"include-uid-range" json:"include-uid-range,omitempty"`
 	ExcludeUID                            *[]uint32       `yaml:"exclude-uid" json:"exclude-uid,omitempty"`
 	ExcludeUIDRange                       *[]string       `yaml:"exclude-uid-range" json:"exclude-uid-range,omitempty"`
+	ExcludeSrcPort                        *[]uint16       `yaml:"exclude-src-port" json:"exclude-src-port,omitempty"`
+	ExcludeSrcPortRange                   *[]string       `yaml:"exclude-src-port-range" json:"exclude-src-port-range,omitempty"`
+	ExcludeDstPort                        *[]uint16       `yaml:"exclude-dst-port" json:"exclude-dst-port,omitempty"`
+	ExcludeDstPortRange                   *[]string       `yaml:"exclude-dst-port-range" json:"exclude-dst-port-range,omitempty"`
 	IncludeAndroidUser                    *[]int          `yaml:"include-android-user" json:"include-android-user,omitempty"`
 	IncludePackage                        *[]string       `yaml:"include-package" json:"include-package,omitempty"`
 	ExcludePackage                        *[]string       `yaml:"exclude-package" json:"exclude-package,omitempty"`
@@ -173,13 +176,18 @@ type tuicServerSchema struct {
 	Users                 *map[string]string `yaml:"users" json:"users,omitempty"`
 	Certificate           *string            `yaml:"certificate" json:"certificate"`
 	PrivateKey            *string            `yaml:"private-key" json:"private-key"`
+	ClientAuthType        *string            `yaml:"client-auth-type" json:"client-auth-type,omitempty"`
+	ClientAuthCert        *string            `yaml:"client-auth-cert" json:"client-auth-cert,omitempty"`
+	EchKey                *string            `yaml:"ech-key" json:"ech-key"`
 	CongestionController  *string            `yaml:"congestion-controller" json:"congestion-controller,omitempty"`
 	MaxIdleTime           *int               `yaml:"max-idle-time" json:"max-idle-time,omitempty"`
 	AuthenticationTimeout *int               `yaml:"authentication-timeout" json:"authentication-timeout,omitempty"`
 	ALPN                  *[]string          `yaml:"alpn" json:"alpn,omitempty"`
 	MaxUdpRelayPacketSize *int               `yaml:"max-udp-relay-packet-size" json:"max-udp-relay-packet-size,omitempty"`
+	MaxDatagramFrameSize  *int               `yaml:"max-datagram-frame-size" json:"max-datagram-frame-size,omitempty"`
 	CWND                  *int               `yaml:"cwnd" json:"cwnd,omitempty"`
 	BBRProfile            *string            `yaml:"bbr-profile" json:"bbr-profile,omitempty"`
+	MuxOption             *sing.MuxOption    `yaml:"mux-option" json:"mux-option,omitempty"`
 }
 
 func getConfigs(w http.ResponseWriter, r *http.Request) {
@@ -355,6 +363,18 @@ func pointerOrDefaultTun(p *tunSchema, def LC.Tun) LC.Tun {
 		if p.ExcludeUIDRange != nil {
 			def.ExcludeUIDRange = *p.ExcludeUIDRange
 		}
+		if p.ExcludeSrcPort != nil {
+			def.ExcludeSrcPort = *p.ExcludeSrcPort
+		}
+		if p.ExcludeSrcPortRange != nil {
+			def.ExcludeSrcPortRange = *p.ExcludeSrcPortRange
+		}
+		if p.ExcludeDstPort != nil {
+			def.ExcludeDstPort = *p.ExcludeDstPort
+		}
+		if p.ExcludeDstPortRange != nil {
+			def.ExcludeDstPortRange = *p.ExcludeDstPortRange
+		}
 		if p.IncludeAndroidUser != nil {
 			def.IncludeAndroidUser = *p.IncludeAndroidUser
 		}
@@ -421,6 +441,15 @@ func pointerOrDefaultTuicServer(p *tuicServerSchema, def LC.TuicServer) LC.TuicS
 		if p.PrivateKey != nil {
 			def.PrivateKey = *p.PrivateKey
 		}
+		if p.ClientAuthType != nil {
+			def.ClientAuthType = *p.ClientAuthType
+		}
+		if p.ClientAuthCert != nil {
+			def.ClientAuthCert = *p.ClientAuthCert
+		}
+		if p.EchKey != nil {
+			def.EchKey = *p.EchKey
+		}
 		if p.CongestionController != nil {
 			def.CongestionController = *p.CongestionController
 		}
@@ -436,11 +465,17 @@ func pointerOrDefaultTuicServer(p *tuicServerSchema, def LC.TuicServer) LC.TuicS
 		if p.MaxUdpRelayPacketSize != nil {
 			def.MaxUdpRelayPacketSize = *p.MaxUdpRelayPacketSize
 		}
+		if p.MaxDatagramFrameSize != nil {
+			def.MaxDatagramFrameSize = *p.MaxDatagramFrameSize
+		}
 		if p.CWND != nil {
 			def.CWND = *p.CWND
 		}
 		if p.BBRProfile != nil {
 			def.BBRProfile = *p.BBRProfile
+		}
+		if p.MuxOption != nil {
+			def.MuxOption = *p.MuxOption
 		}
 	}
 	return def
@@ -589,14 +624,78 @@ func validateGeneralPatch(patch *configSchema) error {
 			return fmt.Errorf("invalid find-process-mode %d", *patch.FindProcessMode)
 		}
 	}
-	if patch.GeoUpdateInterval != nil && *patch.GeoUpdateInterval < 0 {
-		return fmt.Errorf("geo-update-interval must be >= 0")
+	if patch.GeoUpdateInterval != nil && *patch.GeoUpdateInterval < 1 {
+		return fmt.Errorf("geo-update-interval must be >= 1")
 	}
-	if patch.Tun != nil && patch.Tun.Stack != nil {
-		switch *patch.Tun.Stack {
-		case C.TunGvisor, C.TunSystem, C.TunMixed, C.TunMips:
-		default:
-			return fmt.Errorf("invalid tun stack %d", *patch.Tun.Stack)
+	if patch.Tun != nil {
+		if patch.Tun.Stack != nil {
+			switch *patch.Tun.Stack {
+			case C.TunGvisor, C.TunSystem, C.TunMixed, C.TunMips:
+			default:
+				return fmt.Errorf("invalid tun stack %d", *patch.Tun.Stack)
+			}
+		}
+		if err := validateTunNumbers(patch.Tun); err != nil {
+			return err
+		}
+	}
+	if patch.TuicServer != nil {
+		if err := validateTuicServerNumbers(patch.TuicServer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTunNumbers(tun *tunSchema) error {
+	nonNegativeInt := func(name string, value *int) error {
+		if value != nil && *value < 0 {
+			return fmt.Errorf("%s must be >= 0", name)
+		}
+		return nil
+	}
+	if err := nonNegativeInt("tun.iproute2-table-index", tun.IPRoute2TableIndex); err != nil {
+		return err
+	}
+	if err := nonNegativeInt("tun.iproute2-rule-index", tun.IPRoute2RuleIndex); err != nil {
+		return err
+	}
+	if err := nonNegativeInt("tun.auto-redirect-iproute2-fallback-rule-index", tun.AutoRedirectIPRoute2FallbackRuleIndex); err != nil {
+		return err
+	}
+	if err := nonNegativeInt("tun.file-descriptor", tun.FileDescriptor); err != nil {
+		return err
+	}
+	if err := nonNegativeInt("tun.processors-per-channel", tun.ProcessorsPerChannel); err != nil {
+		return err
+	}
+	if tun.UDPTimeout != nil && *tun.UDPTimeout < 0 {
+		return fmt.Errorf("tun.udp-timeout must be >= 0")
+	}
+	if tun.ICMPTimeout != nil && *tun.ICMPTimeout < 0 {
+		return fmt.Errorf("tun.icmp-timeout must be >= 0")
+	}
+	if tun.IncludeAndroidUser != nil {
+		for index, user := range *tun.IncludeAndroidUser {
+			if user < 0 {
+				return fmt.Errorf("tun.include-android-user[%d] must be >= 0", index)
+			}
+		}
+	}
+	return nil
+}
+
+func validateTuicServerNumbers(tuic *tuicServerSchema) error {
+	checks := map[string]*int{
+		"tuic-server.max-idle-time":             tuic.MaxIdleTime,
+		"tuic-server.authentication-timeout":    tuic.AuthenticationTimeout,
+		"tuic-server.max-udp-relay-packet-size": tuic.MaxUdpRelayPacketSize,
+		"tuic-server.max-datagram-frame-size":   tuic.MaxDatagramFrameSize,
+		"tuic-server.cwnd":                      tuic.CWND,
+	}
+	for name, value := range checks {
+		if value != nil && *value < 0 {
+			return fmt.Errorf("%s must be >= 0", name)
 		}
 	}
 	return nil

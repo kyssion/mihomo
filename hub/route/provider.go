@@ -3,8 +3,12 @@ package route
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/metacubex/mihomo/common/utils"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/hub/configmanager"
@@ -129,8 +133,69 @@ func updateProvider(w http.ResponseWriter, r *http.Request) {
 
 func healthCheckProvider(w http.ResponseWriter, r *http.Request) {
 	provider := r.Context().Value(CtxKeyProvider).(P.ProxyProvider)
-	provider.HealthCheck()
-	render.NoContent(w, r)
+	query := r.URL.Query()
+	urlValue := strings.TrimSpace(query.Get("url"))
+	timeoutValue := strings.TrimSpace(query.Get("timeout"))
+	expectedValue := strings.TrimSpace(query.Get("expected"))
+	if urlValue == "" && timeoutValue == "" && expectedValue == "" {
+		provider.HealthCheck()
+		render.NoContent(w, r)
+		return
+	}
+
+	timeout := int64(5000)
+	if timeoutValue != "" {
+		parsed, err := strconv.ParseInt(timeoutValue, 10, 32)
+		if err != nil || parsed <= 0 {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, newError("timeout must be a positive integer in milliseconds"))
+			return
+		}
+		timeout = parsed
+	}
+	expectedStatus, err := utils.NewUnsignedRanges[uint16](expectedValue)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError("invalid expected status"))
+		return
+	}
+	if urlValue == "" {
+		urlValue = strings.TrimSpace(provider.HealthCheckURL())
+	}
+	if urlValue == "" {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError("url is required"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), time.Millisecond*time.Duration(timeout))
+	defer cancel()
+	proxies := provider.Proxies()
+	results := make(map[string]uint16, len(proxies))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 10)
+	for _, proxy := range proxies {
+		proxy := proxy
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			delay, testErr := proxy.URLTest(ctx, urlValue, expectedStatus)
+			if testErr == nil && delay > 0 {
+				mu.Lock()
+				results[proxy.Name()] = delay
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	render.JSON(w, r, render.M{
+		"results": results,
+		"total":   len(proxies),
+		"success": len(results),
+	})
 }
 
 func parseProviderName(next http.Handler) http.Handler {

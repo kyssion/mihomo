@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { buildWsUrl } from './api';
+import { api, ApiError, buildWsUrl } from './api';
 
 export function useLocalStorage<T>(key: string, initial: T): [T, (value: T) => void] {
   const [value, setValue] = useState<T>(() => {
@@ -125,6 +125,27 @@ export function useWebSocket<T>(
     let retryTimer: number | undefined;
     let attempt = 0;
 
+    const probeAndReconnect = async () => {
+      if (closed) return;
+      try {
+        await api.get('/version');
+      } catch (err) {
+        if (closed) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setStatus('closed');
+          return;
+        }
+      }
+      if (!closed) connect();
+    };
+
+    const scheduleReconnect = () => {
+      const delay = Math.min(10000, 1000 * Math.pow(2, attempt++));
+      retryTimer = window.setTimeout(() => {
+        void probeAndReconnect();
+      }, delay);
+    };
+
     const connect = () => {
       if (closed) return;
       setStatus('connecting');
@@ -152,8 +173,7 @@ export function useWebSocket<T>(
       socket.onclose = () => {
         if (closed) return;
         setStatus('closed');
-        const delay = Math.min(10000, 1000 * Math.pow(2, attempt++));
-        retryTimer = window.setTimeout(connect, delay);
+        scheduleReconnect();
       };
     };
 

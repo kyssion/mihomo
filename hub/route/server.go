@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -636,8 +637,50 @@ type LogStructured struct {
 	Fields  []LogStructuredField `json:"fields"`
 }
 
+var structuredLogFieldPattern = regexp.MustCompile(`(?:^|[\s,;，；])([A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s,;，；]+)`)
+
+func isSensitiveLogFieldKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, token := range []string{"secret", "token", "password", "passwd", "api_key", "api-key", "apikey", "private-key", "private_key", "psk", "uuid", "authorization"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseStructuredLogFields(text string) []LogStructuredField {
+	matches := structuredLogFieldPattern.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	fields := make([]LogStructuredField, 0, len(matches))
+	for _, match := range matches {
+		key := text[match[2]:match[3]]
+		if isSensitiveLogFieldKey(key) {
+			continue
+		}
+		// Do not parse query parameters from URLs embedded in log messages.
+		prefix := text[:match[2]]
+		if last := strings.LastIndexAny(prefix, " \t\r\n"); last >= 0 {
+			prefix = prefix[last+1:]
+		}
+		if strings.Contains(prefix, "://") || strings.ContainsAny(prefix, "?&") {
+			continue
+		}
+		value := text[match[4]:match[5]]
+		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') ||
+			(value[0] == '\'' && value[len(value)-1] == '\'')) {
+			value = value[1 : len(value)-1]
+		}
+		fields = append(fields, LogStructuredField{Key: key, Value: value})
+	}
+	return fields
+}
+
 func splitStructuredLog(payload string) (string, []LogStructuredField) {
 	fields := []LogStructuredField{}
+	message := payload
 	if strings.HasPrefix(payload, "[") {
 		if end := strings.IndexByte(payload, ']'); end > 1 && end <= 40 {
 			module := payload[1:end]
@@ -645,12 +688,15 @@ func splitStructuredLog(payload string) (string, []LogStructuredField) {
 				rest := strings.TrimSpace(payload[end+1:])
 				if rest != "" {
 					fields = append(fields, LogStructuredField{Key: "module", Value: module})
-					return rest, fields
+					message = rest
 				}
 			}
 		}
 	}
-	return payload, fields
+	if message != payload || !strings.HasPrefix(payload, "[") {
+		fields = append(fields, parseStructuredLogFields(message)...)
+	}
+	return message, fields
 }
 
 func getLogs(w http.ResponseWriter, r *http.Request) {

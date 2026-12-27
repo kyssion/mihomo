@@ -23,7 +23,17 @@ import {
 } from 'lucide-react';
 import { api, setSecret } from '../lib/api';
 import { usePoll } from '../lib/hooks';
-import { classNames, formatBytes, formatDateTime, formatRelative, formatUnixTimestamp, hasRealTime, maskURL, splitLines } from '../lib/format';
+import {
+  classNames,
+  formatBytes,
+  formatDateTime,
+  formatRelative,
+  formatUnixTimestamp,
+  hasRealTime,
+  maskURL,
+  parseIntegerField,
+  splitLines,
+} from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
 import { BackupsPanel } from '../components/BackupsPanel';
@@ -190,6 +200,7 @@ export function SourcesPage() {
   const [reauthBusy, setReauthBusy] = useState(false);
   const poll = usePoll<ServiceResponse>(() => api.get<ServiceResponse>('/service'), 5000);
   const data = poll.data;
+  const explicit = !!data?.explicit;
   const sources = data?.sources ?? [];
   const currentSourceName = data?.current ?? '';
 
@@ -221,6 +232,9 @@ export function SourcesPage() {
   const [contentValidation, setContentValidation] = useState<{ ok: boolean; message: string } | null>(null);
   const [contentApply, setContentApply] = useState(true);
   const [contentDirty, setContentDirty] = useState(false);
+  const [contentDiff, setContentDiff] = useState<ConfigDiff | null>(null);
+  const [contentDiffLoading, setContentDiffLoading] = useState(false);
+  const [contentDiffError, setContentDiffError] = useState('');
   const contentRequestRef = useRef(0);
   const activateDiffRequestRef = useRef(0);
   const refreshDiffRequestRef = useRef(0);
@@ -303,12 +317,20 @@ export function SourcesPage() {
         return null;
       }
       source.url = form.url.trim();
-      const interval = Number.parseInt(form.interval, 10);
-      if (Number.isFinite(interval) && interval > 0) source.interval = interval;
-      const timeout = Number.parseInt(form.timeout, 10);
-      if (Number.isFinite(timeout) && timeout > 0) source.timeout = timeout;
-      const sizeLimit = Number.parseInt(form.sizeLimit, 10);
-      if (Number.isFinite(sizeLimit) && sizeLimit > 0) source['size-limit'] = sizeLimit;
+      try {
+        if (form.interval.trim()) {
+          source.interval = parseIntegerField('自动刷新间隔', form.interval, 0, 2147483647);
+        }
+        if (form.timeout.trim()) {
+          source.timeout = parseIntegerField('请求超时', form.timeout, 1, 2147483647);
+        }
+        if (form.sizeLimit.trim()) {
+          source['size-limit'] = parseIntegerField('大小限制', form.sizeLimit, 1, 2147483647);
+        }
+      } catch (err) {
+        toast((err as Error).message, 'error');
+        return null;
+      }
       if (form.proxy.trim()) source.proxy = form.proxy.trim();
       const headers = parseHeaders(form.headers);
       if (Object.keys(headers).length > 0) source.header = headers;
@@ -385,6 +407,10 @@ export function SourcesPage() {
   };
 
   const openActivateSource = async (name: string) => {
+    if (explicit) {
+      toast('CLI 显式配置模式下不能启用配置源', 'error');
+      return;
+    }
     const requestId = ++activateDiffRequestRef.current;
     setActivateTarget(name);
     setActivateDiff(null);
@@ -425,6 +451,10 @@ export function SourcesPage() {
   };
 
   const openRefreshConfirm = async (name: string) => {
+    if (explicit) {
+      toast('CLI 显式配置模式下不能刷新配置源', 'error');
+      return;
+    }
     const requestId = ++refreshDiffRequestRef.current;
     setRefreshConfirmTarget(name);
     setRefreshError('');
@@ -444,6 +474,10 @@ export function SourcesPage() {
   };
 
   const refreshSource = async (name: string, fromModal = false) => {
+    if (explicit) {
+      toast('CLI 显式配置模式下不能刷新配置源', 'error');
+      return false;
+    }
     setBusy(`refresh:${name}`);
     if (fromModal) setRefreshError('');
     try {
@@ -465,6 +499,10 @@ export function SourcesPage() {
   };
 
   const openSourceContent = async (src: SourceStatus) => {
+    if (explicit) {
+      toast('CLI 显式配置模式下不能编辑配置源内容', 'error');
+      return;
+    }
     const requestId = ++contentRequestRef.current;
     setContentName(src.name);
     setContentType(src.type === 'local' ? 'local' : 'remote');
@@ -477,6 +515,9 @@ export function SourcesPage() {
     setContentValidation(null);
     setContentApply(!!src.active);
     setContentDirty(false);
+    setContentDiff(null);
+    setContentDiffLoading(false);
+    setContentDiffError('');
     try {
       const res = await api.get<SourceContentResponse>(`/config-sources/${encodeURIComponent(src.name)}/content`);
       if (requestId !== contentRequestRef.current) return;
@@ -510,8 +551,37 @@ export function SourcesPage() {
     }
   };
 
+  const previewContentDiff = async () => {
+    if (!contentText.trim()) {
+      setContentDiffError('配置内容不能为空');
+      return;
+    }
+    setContentDiffLoading(true);
+    setContentDiff(null);
+    setContentDiffError('');
+    try {
+      const diff = await api.post<ConfigDiff>('/configs/diff', { payload: contentText });
+      setContentDiff(diff);
+    } catch (err) {
+      setContentDiffError((err as Error).message || '无法计算配置差异');
+    } finally {
+      setContentDiffLoading(false);
+    }
+  };
+
+  const closeContentModal = () => {
+    if (busy === 'save-content') return;
+    if (contentDirty && !window.confirm('配置内容尚未保存，确定关闭吗？')) return;
+    contentRequestRef.current += 1;
+    setContentModalOpen(false);
+  };
+
   const saveSourceContent = async () => {
     if (!contentName) return;
+    if (explicit) {
+      toast('CLI 显式配置模式下不能编辑配置源内容', 'error');
+      return;
+    }
     if (!contentText.trim()) {
       setContentError('配置内容不能为空');
       return;
@@ -552,6 +622,7 @@ export function SourcesPage() {
       await api.delete(`/config-sources/${encodeURIComponent(name)}`);
       toast(`配置源 ${name} 已删除`, 'success');
       poll.refresh();
+      window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
       toast((err as Error).message || '删除配置源失败', 'error');
     } finally {
@@ -565,7 +636,13 @@ export function SourcesPage() {
       toast('服务配置尚未加载完成，请稍后重试', 'error');
       return;
     }
-    const routingMark = Number.parseInt(serviceForm.externalControllerRoutingMark, 10);
+    let routingMark: number;
+    try {
+      routingMark = parseIntegerField('控制面路由标记', serviceForm.externalControllerRoutingMark, 0, 4294967295);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
     const oldSecret = data?.service?.secret ?? '';
     setBusy('save-service');
     try {
@@ -574,7 +651,7 @@ export function SourcesPage() {
         'external-controller-tls': serviceForm.externalControllerTLS.trim(),
         'external-controller-unix': serviceForm.externalControllerUnix.trim(),
         'external-controller-pipe': serviceForm.externalControllerPipe.trim(),
-        'external-controller-routing-mark': Number.isFinite(routingMark) ? routingMark : 0,
+        'external-controller-routing-mark': routingMark,
         'external-controller-cors': {
           'allow-origins': splitLines(serviceForm.corsAllowOrigins),
           'allow-private-network': serviceForm.corsAllowPrivateNetwork,
@@ -821,6 +898,12 @@ export function SourcesPage() {
           <div className="center-loading">
             <Spinner size={22} /> 正在加载配置源…
           </div>
+        ) : poll.error && !data ? (
+          <EmptyState
+            icon={<AlertTriangle size={24} />}
+            title="加载配置源失败"
+            description={poll.error.message}
+          />
         ) : sources.length === 0 ? (
           <EmptyState
             icon={<CloudDownload size={24} />}
@@ -837,7 +920,7 @@ export function SourcesPage() {
                 sub && sub.total > 0 ? Math.min(100, Math.round(((sub.upload + sub.download) / sub.total) * 100)) : null;
               const history = src.errorHistory ?? [];
               return (
-                <div key={src.name} className={classNames('source-card', src.active && 'source-active')}>
+                <div key={src.name} className={classNames('source-card', src.active && !explicit && 'source-active')}>
                   <div className="source-head">
                     <div className="source-title-wrap">
                       <span className={classNames('source-icon', isRemote ? 'source-icon-remote' : 'source-icon-local')}>
@@ -847,7 +930,9 @@ export function SourcesPage() {
                         <div className="source-name-row">
                           <h3>{src.name}</h3>
                           <Badge tone={isRemote ? 'accent' : 'info'}>{isRemote ? '远程订阅' : '本地文件'}</Badge>
-                          {src.active && currentSourceName && currentSourceName !== src.name ? (
+                          {src.active && explicit ? (
+                            <Badge tone="warning">CLI 覆盖中（未生效）</Badge>
+                          ) : src.active && currentSourceName && currentSourceName !== src.name ? (
                             <Badge tone="warning">已启用 · 当前回退 {currentSourceName}</Badge>
                           ) : (
                             src.active && (
@@ -877,7 +962,8 @@ export function SourcesPage() {
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        disabled={busy !== null}
+                        disabled={busy !== null || explicit}
+                        title={explicit ? 'CLI 显式配置模式下不可操作配置源内容' : undefined}
                         onClick={() => void openSourceContent(src)}
                       >
                         <FileCode2 size={14} /> 内容
@@ -886,7 +972,8 @@ export function SourcesPage() {
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
-                          disabled={busy !== null}
+                          disabled={busy !== null || explicit}
+                          title={explicit ? 'CLI 显式配置模式下不可切换配置源' : undefined}
                           onClick={() => void openActivateSource(src.name)}
                         >
                           {busy === `activate:${src.name}` ? <Spinner size={14} /> : <Play size={14} />}
@@ -896,7 +983,8 @@ export function SourcesPage() {
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        disabled={busy !== null}
+                        disabled={busy !== null || explicit}
+                        title={explicit ? 'CLI 显式配置模式下不可刷新配置源' : undefined}
                         onClick={() => {
                           if (src.active) {
                             void openRefreshConfirm(src.name);
@@ -1187,16 +1275,11 @@ export function SourcesPage() {
             ? `配置源内容：${contentName}`
             : `远程快照预览（只读）：${contentName}`
         }
-        onClose={() => {
-          if (busy !== 'save-content') {
-            contentRequestRef.current += 1;
-            setContentModalOpen(false);
-          }
-        }}
+        onClose={closeContentModal}
         width={920}
         footer={
           contentType === 'remote' ? (
-            <button type="button" className="btn btn-secondary" onClick={() => setContentModalOpen(false)}>
+            <button type="button" className="btn btn-secondary" onClick={closeContentModal}>
               关闭
             </button>
           ) : (
@@ -1205,9 +1288,18 @@ export function SourcesPage() {
                 type="button"
                 className="btn btn-ghost"
                 disabled={busy === 'save-content'}
-                onClick={() => setContentModalOpen(false)}
+                onClick={closeContentModal}
               >
                 取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy !== null || contentLoading || !contentText.trim() || contentDiffLoading}
+                onClick={() => void previewContentDiff()}
+              >
+                {contentDiffLoading ? <Spinner size={14} /> : <FileCode2 size={14} />}
+                预览差异
               </button>
               <button
                 type="button"
@@ -1287,6 +1379,8 @@ export function SourcesPage() {
                   setContentText(event.target.value);
                   setContentDirty(true);
                   setContentValidation(null);
+                  setContentDiff(null);
+                  setContentDiffError('');
                   setContentError('');
                 }}
               />
@@ -1299,6 +1393,16 @@ export function SourcesPage() {
               {contentError && contentData && (
                 <div className="form-error">
                   <AlertTriangle size={14} /> {contentError}
+                </div>
+              )}
+              {contentType === 'local' && contentDiffError && (
+                <div className="form-info">
+                  <AlertTriangle size={14} /> 无法计算差异：{contentDiffError}
+                </div>
+              )}
+              {contentType === 'local' && contentDiff && (
+                <div className="source-content-diff">
+                  <ConfigDiffView diff={contentDiff} />
                 </div>
               )}
               {contentType === 'local' && (

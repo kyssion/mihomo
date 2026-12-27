@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { classNames, splitLines } from '../lib/format';
+import { classNames, parseIntegerField, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner, SwitchRow } from '../components/ui';
 import type {
@@ -88,7 +88,6 @@ interface ProfileForm {
 }
 
 interface ExperimentalForm {
-  fingerprints: string;
   quicDisableGso: boolean;
   quicDisableEcn: boolean;
   ip4pConvert: boolean;
@@ -150,11 +149,6 @@ function pick<T>(overrideValue: T | null | undefined, effectiveValue: T | undefi
 
 function hasValue<T>(value: T | null | undefined): boolean {
   return value !== undefined && value !== null;
-}
-
-function toNumber(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function splitTokens(value: string): string[] {
@@ -346,13 +340,11 @@ function profileFormFrom(service: ServiceConfigInfo, effective: EffectiveConfig)
 
 function experimentalFormFrom(service: ServiceConfigInfo, effective: EffectiveConfig): ExperimentalForm {
   const base = pick(service.experimental, effective.experimental, {
-    fingerprints: [],
     'quic-go-disable-gso': false,
     'quic-go-disable-ecn': true,
     'dialer-ip4p-convert': false,
   } as ExperimentalConfig);
   return {
-    fingerprints: joinTokens(base.fingerprints),
     quicDisableGso: !!base['quic-go-disable-gso'],
     quicDisableEcn: base['quic-go-disable-ecn'] !== false,
     ip4pConvert: !!base['dialer-ip4p-convert'],
@@ -398,7 +390,6 @@ export function AdvancedPage() {
   const [geox, setGeox] = useState<GeoXUrlConfig>({ geoip: '', mmdb: '', asn: '', geosite: '' });
   const [profile, setProfile] = useState<ProfileForm>({ storeSelected: true, storeFakeIp: false });
   const [experimental, setExperimental] = useState<ExperimentalForm>({
-    fingerprints: '',
     quicDisableGso: false,
     quicDisableEcn: true,
     ip4pConvert: false,
@@ -516,27 +507,30 @@ export function AdvancedPage() {
   const saveGeneral = async (event: FormEvent) => {
     event.preventDefault();
     if (!general) return;
-    await patchService(
-      'save-general',
-      {
+    let payload: Record<string, unknown>;
+    try {
+      payload = {
         'unified-delay': general.unifiedDelay,
-        'routing-mark': toNumber(general.routingMark),
+        'routing-mark': parseIntegerField('路由标记', general.routingMark, 0, 4294967295),
         'inbound-tfo': general.inboundTfo,
         'inbound-mptcp': general.inboundMptcp,
         authentication: splitLines(general.authentication),
         'global-ua': general.globalUA.trim(),
         'etag-support': general.etagSupport,
-        'keep-alive-idle': toNumber(general.keepAliveIdle),
-        'keep-alive-interval': toNumber(general.keepAliveInterval),
+        'keep-alive-idle': parseIntegerField('Keep-Alive 空闲时间', general.keepAliveIdle, 0, 2147483647),
+        'keep-alive-interval': parseIntegerField('Keep-Alive 探测间隔', general.keepAliveInterval, 0, 2147483647),
         'disable-keep-alive': general.disableKeepAlive,
         'geo-auto-update': general.geoAutoUpdate,
-        'geo-update-interval': toNumber(general.geoUpdateInterval),
+        'geo-update-interval': parseIntegerField('Geo 自动更新间隔', general.geoUpdateInterval, 1, 2147483647),
         'geodata-mode': general.geodataMode,
         'geodata-loader': general.geodataLoader.trim(),
         'geosite-matcher': general.geositeMatcher.trim(),
-      },
-      '高级运行设置已保存',
-    );
+      };
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
+    await patchService('save-general', payload, '高级运行设置已保存');
   };
 
   const saveSniffer = async (event: FormEvent) => {
@@ -760,20 +754,23 @@ export function AdvancedPage() {
 
   const saveNtp = async (event: FormEvent) => {
     event.preventDefault();
-    await patchService(
-      'save-ntp',
-      {
+    let payload: Record<string, unknown>;
+    try {
+      payload = {
         ntp: {
           enable: ntp.enable,
           server: ntp.server.trim(),
-          port: toNumber(ntp.port),
-          interval: toNumber(ntp.interval),
+          port: parseIntegerField('NTP 端口', ntp.port, 1, 65535),
+          interval: parseIntegerField('NTP 同步间隔', ntp.interval, 1, 2147483647),
           'dialer-proxy': ntp.dialerProxy.trim(),
           'write-to-system': ntp.writeToSystem,
         },
-      },
-      'NTP 设置已保存',
-    );
+      };
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
+    await patchService('save-ntp', payload, 'NTP 设置已保存');
   };
 
   const saveGeox = async (event: FormEvent) => {
@@ -812,7 +809,6 @@ export function AdvancedPage() {
       'save-experimental',
       {
         experimental: {
-          fingerprints: splitLines(experimental.fingerprints),
           'quic-go-disable-gso': experimental.quicDisableGso,
           'quic-go-disable-ecn': experimental.quicDisableEcn,
           'dialer-ip4p-convert': experimental.ip4pConvert,
@@ -1709,15 +1705,6 @@ export function AdvancedPage() {
               onChange={(value) => setExperimental({ ...experimental, ip4pConvert: value })}
             />
           </div>
-          <Field label="TLS 指纹列表 (fingerprints)" hint="每行一个指纹名称，可留空">
-            <textarea
-              className="textarea textarea-sm"
-              rows={2}
-              value={experimental.fingerprints}
-              onChange={(event) => setExperimental({ ...experimental, fingerprints: event.target.value })}
-              placeholder="chrome"
-            />
-          </Field>
           <div className="form-actions">
             <button type="submit" className="btn btn-primary" disabled={busy !== null}>
               {busy === 'save-experimental' ? <Spinner /> : <Save size={15} />}

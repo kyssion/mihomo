@@ -74,6 +74,10 @@ export interface TunConfig {
   'include-uid-range'?: string[];
   'exclude-uid'?: number[];
   'exclude-uid-range'?: string[];
+  'exclude-src-port'?: number[];
+  'exclude-src-port-range'?: string[];
+  'exclude-dst-port'?: number[];
+  'exclude-dst-port-range'?: string[];
   'include-android-user'?: number[];
   'include-package'?: string[];
   'exclude-package'?: string[];
@@ -94,6 +98,17 @@ export interface TunConfig {
   'processors-per-channel'?: number;
 }
 
+export interface MuxBrutalConfig {
+  enabled: boolean;
+  up?: string;
+  down?: string;
+}
+
+export interface MuxOptionConfig {
+  padding?: boolean;
+  brutal?: MuxBrutalConfig;
+}
+
 export interface TuicServerConfig {
   enable: boolean;
   listen: string;
@@ -101,13 +116,18 @@ export interface TuicServerConfig {
   users?: Record<string, string> | null;
   certificate: string;
   'private-key': string;
+  'client-auth-type'?: string;
+  'client-auth-cert'?: string;
+  'ech-key'?: string;
   'congestion-controller'?: string;
   'max-idle-time'?: number;
   'authentication-timeout'?: number;
   alpn?: string[] | null;
   'max-udp-relay-packet-size'?: number;
+  'max-datagram-frame-size'?: number;
   cwnd?: number;
   'bbr-profile'?: string;
+  'mux-option'?: MuxOptionConfig | null;
 }
 
 export interface GeneralConfig {
@@ -366,6 +386,7 @@ export interface ConfigSummary {
   proxyGroupCount: number;
   ruleCount: number;
   subRuleCount: number;
+  subRuleGroupCount?: number;
   proxyProviderCount: number;
   ruleProviderCount: number;
   providerCount: number;
@@ -381,6 +402,7 @@ export interface ConfigSummary {
   geoUpdateInterval?: number;
   externalUI?: string;
   externalUIURL?: string;
+  explicit?: boolean;
 }
 
 export interface SecurityCheck {
@@ -390,6 +412,7 @@ export interface SecurityCheck {
   exposed: boolean;
   loopback: boolean;
   secretSet: boolean;
+  secretApplicable?: boolean;
   risk?: 'error' | 'warning' | string;
   message?: string;
 }
@@ -499,6 +522,8 @@ export interface TopStat {
 export interface TopRuleStat {
   index: number;
   rule: string;
+  type?: string;
+  payload?: string;
   target: string;
   hits: number;
   misses: number;
@@ -521,19 +546,26 @@ export interface DNSStatus {
   'default-nameserver': string[];
   'nameserver-policy'?: Record<string, unknown> | null;
   'proxy-server-nameserver': string[];
+  'proxy-server-nameserver-policy'?: Record<string, unknown> | null;
   'direct-nameserver': string[];
+  'direct-nameserver-follow-policy'?: boolean;
   'fake-ip-range': string;
   'fake-ip-range6'?: string;
+  'fake-ip-filter'?: string[];
+  'fake-ip-filter-mode'?: string;
+  'fake-ip-disable-mapping'?: boolean;
   'fake-ip-enabled': boolean;
   'fake-ip-ttl': number;
   'cache-algorithm': string;
   'cache-max-size': number;
   'prefer-h3': boolean;
   ipv6: boolean;
+  'ipv6-timeout'?: number;
   'respect-rules': boolean;
   'use-hosts': boolean;
   'use-system-hosts': boolean;
   'fallback-filter': { geoip: boolean; 'geoip-code': string; ipcidr: string[]; domain: string[]; geosite: string[] };
+  'fallback-lazy-query'?: boolean;
   'listen-routing-mark': number;
   'direct-follow-policy': boolean;
 }
@@ -658,8 +690,21 @@ export interface ConfigDiff {
   changed: boolean;
   mode: DiffMode;
   ports: DiffSection;
+  general: DiffSection;
   tun: DiffSection;
   dns: DiffSection;
+  sniffer: DiffSection;
+  iptables: DiffSection;
+  ntp: DiffSection;
+  geoxUrl: DiffSection;
+  experimental: DiffSection;
+  profile: DiffSection;
+  tuicServer: DiffSection;
+  tls: DiffSection;
+  hosts: NamedListDiff;
+  listeners: NamedListDiff;
+  tunnels: NamedListDiff;
+  subRules: NamedListDiff;
   proxies: NamedListDiff;
   proxyGroups: NamedListDiff;
   rules: NamedListDiff;
@@ -753,7 +798,6 @@ export interface GeoXUrlConfig {
 }
 
 export interface ExperimentalConfig {
-  fingerprints?: string[];
   'quic-go-disable-gso': boolean;
   'quic-go-disable-ecn': boolean;
   'dialer-ip4p-convert': boolean;

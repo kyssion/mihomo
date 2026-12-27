@@ -158,6 +158,7 @@ type ConfigSummary struct {
 	ProxyGroupCount     int    `json:"proxyGroupCount"`
 	RuleCount           int    `json:"ruleCount"`
 	SubRuleCount        int    `json:"subRuleCount"`
+	SubRuleGroupCount   int    `json:"subRuleGroupCount"`
 	ProxyProviderCount  int    `json:"proxyProviderCount"`
 	RuleProviderCount   int    `json:"ruleProviderCount"`
 	ProviderCount       int    `json:"providerCount"`
@@ -173,6 +174,7 @@ type ConfigSummary struct {
 	GeoUpdateInterval   int    `json:"geoUpdateInterval"`
 	ExternalUI          string `json:"externalUI,omitempty"`
 	ExternalUIURL       string `json:"externalUIURL,omitempty"`
+	Explicit            bool   `json:"explicit"`
 }
 
 func isBuiltinProxyName(name string) bool {
@@ -202,6 +204,7 @@ func buildConfigSummary() ConfigSummary {
 		}
 	}
 	summary.SubRuleCount = len(tunnel.SubRules())
+	summary.SubRuleGroupCount = summary.SubRuleCount // legacy subRuleCount is kept as the group count alias
 	for _, provider := range tunnel.Providers() {
 		if provider.VehicleType() != P.Compatible {
 			summary.ProxyProviderCount++
@@ -218,6 +221,7 @@ func buildConfigSummary() ConfigSummary {
 			summary.ExternalUIURL = redact.URL(svc.ExternalUIURL)
 		}
 		summary.CurrentConfigSource = m.CurrentSource()
+		summary.Explicit = m.IsExplicit()
 		if raw := m.EffectiveRaw(); raw != nil {
 			summary.SecretSet = raw.Secret != ""
 			exposed, _ := controlEndpointExposure(raw.ExternalController)
@@ -288,14 +292,15 @@ type RuleCheckDiagnostics struct {
 }
 
 type SecurityCheck struct {
-	Name      string `json:"name"`
-	Address   string `json:"address"`
-	Enabled   bool   `json:"enabled"`
-	Exposed   bool   `json:"exposed"`
-	Loopback  bool   `json:"loopback"`
-	SecretSet bool   `json:"secretSet"`
-	Risk      string `json:"risk,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Name             string `json:"name"`
+	Address          string `json:"address"`
+	Enabled          bool   `json:"enabled"`
+	Exposed          bool   `json:"exposed"`
+	Loopback         bool   `json:"loopback"`
+	SecretSet        bool   `json:"secretSet"`
+	SecretApplicable bool   `json:"secretApplicable"`
+	Risk             string `json:"risk,omitempty"`
+	Message          string `json:"message,omitempty"`
 }
 
 type SecurityDiagnostics struct {
@@ -645,21 +650,22 @@ func buildHealthReport() HealthReport {
 		Checks:          make([]SecurityCheck, 0),
 		Recommendations: make([]string, 0),
 	}
-	controlConfigured := false
+	networkControlConfigured := false
 	appendControlCheck := func(name, address string) {
 		address = strings.TrimSpace(address)
 		if address == "" {
 			return
 		}
-		controlConfigured = true
+		networkControlConfigured = true
 		exposed, loopback := controlEndpointExposure(address)
 		check := SecurityCheck{
-			Name:      name,
-			Address:   address,
-			Enabled:   true,
-			Exposed:   exposed,
-			Loopback:  loopback,
-			SecretSet: security.SecretSet,
+			Name:             name,
+			Address:          address,
+			Enabled:          true,
+			Exposed:          exposed,
+			Loopback:         loopback,
+			SecretSet:        security.SecretSet,
+			SecretApplicable: true,
 		}
 		if exposed {
 			security.Exposed = true
@@ -690,35 +696,39 @@ func buildHealthReport() HealthReport {
 	appendControlCheck("HTTP 控制面", controlAddr)
 	appendControlCheck("TLS 控制面", controlTLSAddr)
 	if strings.TrimSpace(controlUnix) != "" {
-		controlConfigured = true
 		security.Checks = append(security.Checks, SecurityCheck{
-			Name:      "Unix Socket",
-			Address:   controlUnix,
-			Enabled:   true,
-			Loopback:  true,
-			SecretSet: security.SecretSet,
-			Message:   "仅本机 Unix Socket 可访问",
+			Name:             "Unix Socket",
+			Address:          controlUnix,
+			Enabled:          true,
+			Loopback:         true,
+			SecretSet:        security.SecretSet,
+			SecretApplicable: false,
+			Message:          "仅本机 Unix Socket 可访问",
 		})
 	}
 	if strings.TrimSpace(controlPipe) != "" {
-		controlConfigured = true
 		security.Checks = append(security.Checks, SecurityCheck{
-			Name:      "Named Pipe",
-			Address:   controlPipe,
-			Enabled:   true,
-			Loopback:  true,
-			SecretSet: security.SecretSet,
-			Message:   "仅本机命名管道可访问",
+			Name:             "Named Pipe",
+			Address:          controlPipe,
+			Enabled:          true,
+			Loopback:         true,
+			SecretSet:        security.SecretSet,
+			SecretApplicable: false,
+			Message:          "仅本机命名管道可访问",
 		})
 	}
 	if security.Exposed {
 		security.Recommendations = append(security.Recommendations, "将 external-controller / external-controller-tls 限制为 127.0.0.1 或 [::1]，仅在本机管理")
 	}
-	if !security.SecretSet && controlConfigured {
+	if !security.SecretSet && networkControlConfigured {
 		security.Recommendations = append(security.Recommendations, "设置强 API 密钥（secret），保护控制面 API 不被未授权访问")
 	}
 	if len(security.Recommendations) == 0 && len(security.Checks) > 0 {
-		security.Recommendations = append(security.Recommendations, "当前控制面仅监听本机回环地址且 API 密钥已设置，安全配置良好")
+		if networkControlConfigured {
+			security.Recommendations = append(security.Recommendations, "当前控制面仅监听本机回环地址且 API 密钥已设置，安全配置良好")
+		} else {
+			security.Recommendations = append(security.Recommendations, "当前控制面仅通过本机 Unix Socket / Named Pipe 访问，配置安全")
+		}
 	}
 	report.Security = security
 
@@ -750,11 +760,13 @@ type TopStat struct {
 }
 
 type TopRuleStat struct {
-	Index  int    `json:"index"`
-	Rule   string `json:"rule"`
-	Target string `json:"target"`
-	Hits   uint64 `json:"hits"`
-	Misses uint64 `json:"misses"`
+	Index   int    `json:"index"`
+	Rule    string `json:"rule"`
+	Type    string `json:"type"`
+	Payload string `json:"payload,omitempty"`
+	Target  string `json:"target"`
+	Hits    uint64 `json:"hits"`
+	Misses  uint64 `json:"misses"`
 }
 
 type TopStats struct {
@@ -1005,7 +1017,13 @@ func buildTopStats(limit int) TopStats {
 		if payload := rule.Payload(); payload != "" {
 			name += "(" + payload + ")"
 		}
-		stat := TopRuleStat{Index: index, Rule: name, Target: rule.Adapter()}
+		stat := TopRuleStat{
+			Index:   index,
+			Rule:    name,
+			Type:    rule.RuleType().String(),
+			Payload: rule.Payload(),
+			Target:  rule.Adapter(),
+		}
 		if ruleWrapper, ok := rule.(C.RuleWrapper); ok {
 			stat.Hits = ruleWrapper.HitCount()
 			stat.Misses = ruleWrapper.MissCount()
@@ -1018,10 +1036,14 @@ func buildTopStats(limit int) TopStats {
 		}
 		return rules[i].Hits > rules[j].Hits
 	})
-	if len(rules) > limit {
-		rules = rules[:limit]
+	visible := make([]TopRuleStat, 0, limit)
+	for _, rule := range rules {
+		if rule.Hits == 0 || len(visible) >= limit {
+			break
+		}
+		visible = append(visible, rule)
 	}
-	return TopStats{TopDomains: domains, TopProxies: proxies, TopRules: rules, UpdatedAt: time.Now()}
+	return TopStats{TopDomains: domains, TopProxies: proxies, TopRules: visible, UpdatedAt: time.Now()}
 }
 
 func getTopStats(w http.ResponseWriter, r *http.Request) {

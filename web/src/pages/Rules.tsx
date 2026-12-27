@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  AlertTriangle,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -92,7 +93,7 @@ export function RulesPage() {
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [statsWindow, setStatsWindow] = useState<StatsWindow>('60');
-  const [toggling, setToggling] = useState<number | null>(null);
+  const [toggling, setToggling] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [enablingAll, setEnablingAll] = useState(false);
   const [limit, setLimit] = useState(200);
@@ -157,7 +158,8 @@ export function RulesPage() {
 
   const toggleRule = async (rule: RuleItem) => {
     const nextDisabled = !rule.extra?.disabled;
-    setToggling(rule.index);
+    const key = `top:${rule.index}`;
+    setToggling(key);
     try {
       await api.patch('/rules/disable', { [rule.index]: nextDisabled });
       poll.setData((prev) =>
@@ -180,20 +182,55 @@ export function RulesPage() {
     }
   };
 
-  const enableAllRules = async () => {
-    setEnablingAll(true);
+  const toggleSubRule = async (group: string, rule: RuleItem) => {
+    const nextDisabled = !rule.extra?.disabled;
+    const key = `sub:${group}:${rule.index}`;
+    setToggling(key);
     try {
-      await api.delete('/rules/disable');
+      await api.patch('/rules/disable', { subRules: { [group]: { [rule.index]: nextDisabled } } });
       poll.setData((prev) =>
         prev
           ? {
               ...prev,
-              rules: prev.rules.map((item) =>
-                item.extra ? { ...item, extra: { ...item.extra, disabled: false } } : item,
-              ),
+              subRules: {
+                ...(prev.subRules ?? {}),
+                [group]: (prev.subRules?.[group] ?? []).map((item) =>
+                  item.index === rule.index && item.extra
+                    ? { ...item, extra: { ...item.extra, disabled: nextDisabled } }
+                    : item,
+                ),
+              },
             }
           : prev,
       );
+      toast(`子规则 ${group}[${rule.index}] 已${nextDisabled ? '禁用并持久化' : '启用并同步'}`, 'success');
+    } catch (err) {
+      toast((err as Error).message || '更新子规则失败', 'error');
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  const enableAllRules = async () => {
+    setEnablingAll(true);
+    try {
+      await api.delete('/rules/disable');
+      poll.setData((prev) => {
+        if (!prev) return prev;
+        const nextSubRules: Record<string, RuleItem[]> = {};
+        for (const [group, items] of Object.entries(prev.subRules ?? {})) {
+          nextSubRules[group] = items.map((item) =>
+            item.extra ? { ...item, extra: { ...item.extra, disabled: false } } : item,
+          );
+        }
+        return {
+          ...prev,
+          rules: prev.rules.map((item) =>
+            item.extra ? { ...item, extra: { ...item.extra, disabled: false } } : item,
+          ),
+          subRules: nextSubRules,
+        };
+      });
       toast('已启用全部规则并清除持久化禁用状态', 'success');
       poll.refresh();
     } catch (err) {
@@ -237,7 +274,13 @@ export function RulesPage() {
         <div className="subrule-groups">
           {subRuleNames.map((name) => {
             const allItems = subRules[name] ?? [];
-            const items = allItems.filter(matchesKeywordType);
+            const items = allItems.filter((rule) => {
+              if (!matchesKeywordType(rule)) return false;
+              const disabled = !!rule.extra?.disabled;
+              if (statusFilter === 'enabled' && disabled) return false;
+              if (statusFilter === 'disabled' && !disabled) return false;
+              return true;
+            });
             const open = expandedGroups[name] ?? true;
             return (
               <div className="subrule-group" id={`subrule-${encodeURIComponent(name)}`} key={name}>
@@ -270,24 +313,61 @@ export function RulesPage() {
                             <th>匹配内容</th>
                             <th>目标</th>
                             <th>大小</th>
+                            <th>命中 / 未命中{statsWindow !== '0' ? `（${windowLabel}）` : ''}</th>
+                            <th>状态</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {items.map((rule) => (
-                            <tr key={`${name}-${rule.index}`}>
-                              <td className="mono muted">{rule.index}</td>
-                              <td>
-                                <Badge tone={ruleTypeTone(rule.type)}>{rule.type}</Badge>
-                              </td>
-                              <td className="cell-payload">
-                                <PayloadCell rule={rule} />
-                              </td>
-                              <td>
-                                <TargetBadge rule={rule} />
-                              </td>
-                              <td className="mono muted">{rule.size >= 0 ? rule.size.toLocaleString() : '—'}</td>
-                            </tr>
-                          ))}
+                          {items.map((rule) => {
+                            const disabled = !!rule.extra?.disabled;
+                            const togglingKey = `sub:${name}:${rule.index}`;
+                            return (
+                              <tr key={`${name}-${rule.index}`} className={classNames(disabled && 'row-disabled')}>
+                                <td className="mono muted">{rule.index}</td>
+                                <td>
+                                  <Badge tone={ruleTypeTone(rule.type)}>{rule.type}</Badge>
+                                </td>
+                                <td className="cell-payload">
+                                  <PayloadCell rule={rule} />
+                                </td>
+                                <td>
+                                  <TargetBadge rule={rule} />
+                                </td>
+                                <td className="mono muted">{rule.size >= 0 ? rule.size.toLocaleString() : '—'}</td>
+                                <td>
+                                  {rule.extra ? (
+                                    <div className="hit-cell">
+                                      <div>
+                                        <span className="hit-count" title={`最后命中：${rule.extra.hitAt || '从未'}`}>
+                                          {rule.extra.hitCount.toLocaleString()}
+                                        </span>
+                                        <span className="muted"> / {rule.extra.missCount.toLocaleString()}</span>
+                                      </div>
+                                      {statsWindow !== '0' && (
+                                        <div className="window-hit-count">
+                                          {windowLabel}：{(rule.extra.windowHits ?? 0).toLocaleString()} /{' '}
+                                          {(rule.extra.windowMisses ?? 0).toLocaleString()}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="muted">—</span>
+                                  )}
+                                </td>
+                                <td>
+                                  <div className="rule-status-cell">
+                                    <Toggle
+                                      checked={!disabled}
+                                      disabled={toggling === togglingKey}
+                                      onChange={() => void toggleSubRule(name, rule)}
+                                      label={`${name} 子规则开关`}
+                                    />
+                                    <span className="muted">{disabled ? '已禁用' : '启用'}</span>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -401,6 +481,12 @@ export function RulesPage() {
           <div className="center-loading">
             <Spinner size={22} /> 正在加载规则…
           </div>
+        ) : poll.error && !poll.data ? (
+          <EmptyState
+            icon={<AlertTriangle size={24} />}
+            title="加载规则失败"
+            description={poll.error.message}
+          />
         ) : rules.length === 0 ? (
           <EmptyState icon={<ListTree size={24} />} title="暂无规则" description="当前配置中没有加载任何规则。" />
         ) : filtered.length === 0 ? (
@@ -478,7 +564,7 @@ export function RulesPage() {
                         <div className="rule-status-cell">
                           <Toggle
                             checked={!disabled}
-                            disabled={toggling === rule.index}
+                            disabled={toggling === `top:${rule.index}`}
                             onChange={() => void toggleRule(rule)}
                             label={`${rule.type} 规则开关`}
                           />

@@ -13,6 +13,8 @@ func upgradeRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/ui", updateUI)
 	if !embedMode { // disallow update geo in embed mode
+		// /configs/geo is the primary Geo update endpoint used by the dashboard.
+		// /upgrade/geo is kept as a legacy-compatible alias for older clients.
 		r.Post("/geo", updateGeoDatabases)
 	}
 	return r

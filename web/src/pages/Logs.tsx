@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Pause, Play, ScrollText, Search, Trash2 } from 'lucide-react';
+import { Download, Pause, Play, RefreshCw, ScrollText, Search, Trash2 } from 'lucide-react';
 import { useWebSocket } from '../lib/hooks';
 import { classNames, formatTime, LOG_LEVEL_LABELS } from '../lib/format';
 import { Badge, Card, EmptyState } from '../components/ui';
@@ -110,8 +110,16 @@ export function LogsPage() {
         <div className="toolbar-actions toolbar-actions-left">
           <div className="stream-state">
             <span className={status === 'open' ? 'dot dot-green' : 'dot dot-amber'} />
-            <span>{status === 'open' ? '实时接收中' : '连接中…'}</span>
+            <span>
+              {status === 'open' ? '实时接收中' : status === 'connecting' ? '连接中…' : '已断开，重试中…'}
+            </span>
           </div>
+          {status !== 'open' && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => window.location.reload()}>
+              <RefreshCw size={14} />
+              重新连接
+            </button>
+          )}
           <select className="select" value={level} onChange={(event) => setLevel(event.target.value)}>
             <option value="debug">DEBUG 及以上</option>
             <option value="info">INFO 及以上</option>

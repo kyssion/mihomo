@@ -24,6 +24,7 @@ import {
   formatUnixTimestamp,
   hasRealTime,
   lastDelay,
+  parseIntegerField,
 } from '../lib/format';
 import { getHashQueryParam } from '../lib/navigation';
 import { useApp } from '../context/AppContext';
@@ -82,6 +83,10 @@ export function ProvidersPage() {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [updatingAll, setUpdatingAll] = useState(false);
   const [fastPolling, setFastPolling] = useState(false);
+  const [showCheckSettings, setShowCheckSettings] = useState(false);
+  const [checkUrl, setCheckUrl] = useState('');
+  const [checkTimeout, setCheckTimeout] = useState('');
+  const [checkExpected, setCheckExpected] = useState('');
 
   const [configTarget, setConfigTarget] = useState<{ kind: 'proxy' | 'rule'; name: string } | null>(null);
   const [configInfo, setConfigInfo] = useState<ProviderConfigInfo | null>(null);
@@ -223,12 +228,44 @@ export function ProvidersPage() {
     }
   };
 
+  const checkOptions = useMemo(() => {
+    let timeout = '';
+    let error = '';
+    if (checkTimeout.trim()) {
+      try {
+        timeout = String(parseIntegerField('健康检查超时', checkTimeout, 100, 3600000));
+      } catch (err) {
+        error = (err as Error).message;
+      }
+    }
+    return { url: checkUrl.trim(), timeout, expected: checkExpected.trim(), error };
+  }, [checkUrl, checkTimeout, checkExpected]);
+
   const healthCheck = async (name: string) => {
+    if (checkOptions.error) {
+      toast(checkOptions.error, 'error');
+      return;
+    }
     const key = `hc:${name}`;
     setBusyKey(key, true);
     try {
-      await api.get(`/providers/proxies/${encodeURIComponent(name)}/healthcheck`);
-      toast(`${name} 健康检查完成`, 'success');
+      const params = new URLSearchParams();
+      if (checkOptions.url) params.set('url', checkOptions.url);
+      if (checkOptions.timeout) params.set('timeout', checkOptions.timeout);
+      if (checkOptions.expected) params.set('expected', checkOptions.expected);
+      const query = params.toString();
+      const res = await api.get<{
+        results?: Record<string, number>;
+        total?: number;
+        success?: number;
+      }>(`/providers/proxies/${encodeURIComponent(name)}/healthcheck${query ? `?${query}` : ''}`);
+      if (res?.results) {
+        const success = res.success ?? Object.keys(res.results).length;
+        const total = res.total ?? success;
+        toast(`${name} 健康检查完成：成功 ${success} / 共 ${total}`, success > 0 ? 'success' : 'error');
+      } else {
+        toast(`${name} 健康检查完成`, 'success');
+      }
     } catch (err) {
       toast((err as Error).message || '健康检查失败', 'error');
     } finally {
@@ -521,7 +558,50 @@ export function ProvidersPage() {
             <input type="checkbox" checked={showCompatible} onChange={(event) => setShowCompatible(event.target.checked)} />
             <span>显示 Compatible 内置 Provider（每个代理组会生成一个）</span>
           </label>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setShowCheckSettings((value) => !value)}
+          >
+            {showCheckSettings ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            健康检查参数
+          </button>
         </div>
+      )}
+
+      {tab === 'proxy' && showCheckSettings && (
+        <Card className="test-settings-card">
+          <div className="test-settings-grid">
+            <Field label="自定义健康检查 URL" hint="留空使用 Provider 自身的 health-check.url">
+              <input
+                className="input mono"
+                value={checkUrl}
+                onChange={(event) => setCheckUrl(event.target.value)}
+                placeholder="https://www.gstatic.com/generate_204"
+              />
+            </Field>
+            <Field label="超时（毫秒）" hint={checkOptions.error || '留空使用默认 5000ms，范围 100-3600000ms'}>
+              <input
+                className={classNames('input', checkOptions.error && 'input-error')}
+                inputMode="numeric"
+                value={checkTimeout}
+                onChange={(event) => setCheckTimeout(event.target.value)}
+                placeholder="5000"
+              />
+            </Field>
+            <Field label="期望状态码" hint="留空表示任意，例如 200-299 或 204">
+              <input
+                className="input mono"
+                value={checkExpected}
+                onChange={(event) => setCheckExpected(event.target.value)}
+                placeholder="留空任意"
+              />
+            </Field>
+          </div>
+          <div className="field-hint">
+            填写任意参数后，健康检查会按自定义参数对 Provider 内全部节点并发测速；全部留空则使用 Provider 自身的健康检查配置。
+          </div>
+        </Card>
       )}
 
       {poll.loading && !poll.data ? (
@@ -529,6 +609,14 @@ export function ProvidersPage() {
           <div className="center-loading">
             <Spinner size={22} /> 正在加载 Provider…
           </div>
+        </Card>
+      ) : poll.error && !poll.data ? (
+        <Card>
+          <EmptyState
+            icon={<AlertTriangle size={24} />}
+            title="加载 Provider 失败"
+            description={poll.error.message}
+          />
         </Card>
       ) : tab === 'proxy' ? (
         proxyView === 'nodes' ? (

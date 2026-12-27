@@ -903,6 +903,9 @@ func ParseWithService(buf []byte, svc *ServiceConfig) (*Config, error) {
 	}
 	if svc != nil && len(svc.DisabledRules) > 0 {
 		RW.ApplyDisabled(cfg.Rules, svc.DisabledRules)
+		for _, group := range cfg.SubRules {
+			RW.ApplyDisabled(group, svc.DisabledRules)
+		}
 	}
 	return cfg, nil
 }
