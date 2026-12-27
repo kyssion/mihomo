@@ -26,9 +26,15 @@ import (
 
 const cacheDirName = "config-sources"
 
+const (
+	CacheSourceLocal  = "local"
+	CacheSourceRemote = "remote"
+)
+
 // RemoteMeta stores metadata about the cached remote configuration snapshot.
 type RemoteMeta struct {
 	Name                 string    `json:"name"`
+	SourceType           string    `json:"sourceType,omitempty"`
 	URLHash              string    `json:"urlHash,omitempty"`
 	UpdatedAt            time.Time `json:"updatedAt"`
 	CheckedAt            time.Time `json:"checkedAt"`
@@ -139,6 +145,30 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Chmod(path, perm)
 }
 
+// URLHash returns the short stable URL fingerprint stored in remote cache metadata.
+func URLHash(rawURL string) string {
+	urlSum := sha256.Sum256([]byte(rawURL))
+	return hex.EncodeToString(urlSum[:8])
+}
+
+// CacheMatchesURL reports whether cached metadata is a remote snapshot for
+// rawURL. Legacy remote metadata (empty SourceType) is accepted only when it
+// already carries a matching URLHash; local source state never matches.
+func CacheMatchesURL(meta RemoteMeta, rawURL string) bool {
+	if meta.SourceType != "" && meta.SourceType != CacheSourceRemote {
+		return false
+	}
+	if meta.URLHash == "" {
+		return false
+	}
+	return meta.URLHash == URLHash(rawURL)
+}
+
+// CacheMatchesLocal reports whether metadata is local source state.
+func CacheMatchesLocal(meta RemoteMeta) bool {
+	return meta.SourceType == CacheSourceLocal || (meta.SourceType == "" && meta.URLHash == "")
+}
+
 // ReadRemoteCache reads the cached snapshot and metadata for a remote source.
 func ReadRemoteCache(homeDir, name string) ([]byte, RemoteMeta, error) {
 	var meta RemoteMeta
@@ -153,9 +183,24 @@ func ReadRemoteCache(homeDir, name string) ([]byte, RemoteMeta, error) {
 	if err != nil {
 		return nil, meta, err
 	}
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
 	if meta.SHA256 == "" {
-		sum := sha256.Sum256(data)
-		meta.SHA256 = hex.EncodeToString(sum[:])
+		meta.SHA256 = actual
+	} else if meta.SHA256 != actual {
+		return nil, meta, fmt.Errorf("cached snapshot for config source %q failed checksum validation", name)
+	}
+	return data, meta, nil
+}
+
+// ReadRemoteCacheForURL reads the cached snapshot only if it belongs to rawURL.
+func ReadRemoteCacheForURL(homeDir, name, rawURL string) ([]byte, RemoteMeta, error) {
+	data, meta, err := ReadRemoteCache(homeDir, name)
+	if err != nil {
+		return nil, meta, err
+	}
+	if !CacheMatchesURL(meta, rawURL) {
+		return nil, meta, fmt.Errorf("cached snapshot for config source %q belongs to a different URL; refresh it first", name)
 	}
 	return data, meta, nil
 }
@@ -222,6 +267,8 @@ func RenameCache(homeDir, oldName, newName string) error {
 	data, meta, err := ReadRemoteCache(homeDir, oldName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			// Clean up metadata or snapshot left behind by a partially removed cache.
+			_ = DeleteRemoteCache(homeDir, oldName)
 			return nil
 		}
 		return err
@@ -240,15 +287,23 @@ func FetchRemote(ctx context.Context, homeDir string, src config.ConfigSource) (
 		return nil, fmt.Errorf("config source %q is not remote", src.Name)
 	}
 	cachedMeta, _ := ReadRemoteMeta(homeDir, src.Name)
+	if !CacheMatchesURL(cachedMeta, src.URL) {
+		// Conditional request metadata (ETag/Last-Modified/hash) belongs to a
+		// previous URL; a changed URL must be fetched fresh.
+		cachedMeta = RemoteMeta{}
+	}
 	header := http.Header{}
 	for k, v := range src.Header {
 		header.Set(k, v)
 	}
+	conditionalRequest := false
 	if cachedMeta.ETag != "" {
 		header.Set("If-None-Match", cachedMeta.ETag)
+		conditionalRequest = true
 	}
 	if cachedMeta.LastModified != "" {
 		header.Set("If-Modified-Since", cachedMeta.LastModified)
+		conditionalRequest = true
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, src.SourceTimeout())
@@ -263,8 +318,11 @@ func FetchRemote(ctx context.Context, homeDir string, src config.ConfigSource) (
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotModified && cachedMeta.ETag != "" {
-		data, meta, cacheErr := ReadRemoteCache(homeDir, src.Name)
+	if resp.StatusCode == http.StatusNotModified {
+		if !conditionalRequest {
+			return nil, fmt.Errorf("remote config source %q returned an unsolicited 304 response", src.Name)
+		}
+		data, meta, cacheErr := ReadRemoteCacheForURL(homeDir, src.Name, src.URL)
 		if cacheErr != nil {
 			return nil, fmt.Errorf("remote config source %q returned 304 but cache is unavailable: %w", src.Name, cacheErr)
 		}
@@ -289,11 +347,11 @@ func FetchRemote(ctx context.Context, homeDir string, src config.ConfigSource) (
 
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
-	urlSum := sha256.Sum256([]byte(src.URL))
 	now := time.Now()
 	meta := RemoteMeta{
 		Name:                 src.Name,
-		URLHash:              hex.EncodeToString(urlSum[:8]),
+		SourceType:           CacheSourceRemote,
+		URLHash:              URLHash(src.URL),
 		UpdatedAt:            now,
 		CheckedAt:            now,
 		ETag:                 resp.Header.Get("ETag"),
@@ -318,11 +376,12 @@ func WriteSourceState(homeDir, name string, data []byte) error {
 	sum := sha256.Sum256(data)
 	now := time.Now()
 	meta := RemoteMeta{
-		Name:      name,
-		UpdatedAt: now,
-		CheckedAt: now,
-		Size:      len(data),
-		SHA256:    hex.EncodeToString(sum[:]),
+		Name:       name,
+		SourceType: CacheSourceLocal,
+		UpdatedAt:  now,
+		CheckedAt:  now,
+		Size:       len(data),
+		SHA256:     hex.EncodeToString(sum[:]),
 	}
 	return WriteRemoteCache(homeDir, name, data, meta)
 }

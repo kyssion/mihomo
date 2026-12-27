@@ -113,6 +113,18 @@ func (t *ruleWindowTracker) sample() {
 	}
 }
 
+func (t *ruleWindowTracker) reset() {
+	t.mu.Lock()
+	t.stats = map[string]*ruleWindowStat{}
+	t.mu.Unlock()
+}
+
+// ResetRuleWindowStats clears sliding-window rule counters, for example after
+// the active rule set is replaced by a configuration reload.
+func ResetRuleWindowStats() {
+	ruleWindowTrackerInstance.reset()
+}
+
 func (t *ruleWindowTracker) windowFor(key string, windowSeconds int) (uint64, uint64) {
 	if windowSeconds <= 0 {
 		return 0, 0

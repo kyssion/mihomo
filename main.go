@@ -19,7 +19,6 @@ import (
 	"github.com/metacubex/mihomo/component/age"
 	"github.com/metacubex/mihomo/component/generator"
 	"github.com/metacubex/mihomo/component/geodata"
-	"github.com/metacubex/mihomo/component/updater"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/constant/features"
@@ -190,6 +189,13 @@ func main() {
 		}
 	}
 
+	if explicitConfig {
+		if err := os.MkdirAll(C.Path.HomeDir(), 0o700); err != nil {
+			log.Fatalln("Initial configuration directory error: %s", err.Error())
+			return
+		}
+	}
+
 	defaultLocalPath := filepath.Join(C.Path.HomeDir(), C.DefaultConfigFileName)
 	manager, err := configmanager.New(configmanager.Options{
 		HomeDir:          C.Path.HomeDir(),
@@ -260,10 +266,6 @@ func main() {
 	}
 	manager.StartAutoRefresh()
 
-	if updater.GeoAutoUpdate() {
-		updater.RegisterGeoUpdater()
-	}
-
 	if postDown != "" {
 		defer func() {
 			if _, err := cmd.ExecShell(postDown); err != nil {
@@ -295,6 +297,10 @@ func main() {
 			}
 			if err := hub.ParseWithService(data, svc, options...); err != nil {
 				log.Errorln("Parse config error: %s", err.Error())
+				continue
+			}
+			if err := executor.SetProxyEnabled(svc.ProxyEnabled); err != nil {
+				log.Errorln("Apply proxy state error: %s", err.Error())
 			}
 		}
 	}

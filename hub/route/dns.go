@@ -70,15 +70,20 @@ func getDNSStatus(w http.ResponseWriter, r *http.Request) {
 
 func listFakeIP(w http.ResponseWriter, r *http.Request) {
 	var entries []cachefile.FakeIPEntry
+	loadedFromRuntime := false
 	if resolver.DefaultHostMapper != nil {
-		for _, entry := range mihomoDNS.ListFakeIP() {
-			entries = append(entries, cachefile.FakeIPEntry{
-				Host:   entry.Host,
-				IP:     entry.IP,
-				Family: entry.Family,
-			})
+		if runtimeEntries := mihomoDNS.ListFakeIP(); runtimeEntries != nil {
+			loadedFromRuntime = true
+			for _, entry := range runtimeEntries {
+				entries = append(entries, cachefile.FakeIPEntry{
+					Host:   entry.Host,
+					IP:     entry.IP,
+					Family: entry.Family,
+				})
+			}
 		}
-	} else {
+	}
+	if !loadedFromRuntime {
 		cached, err := cachefile.Cache().ListFakeIP()
 		if err != nil {
 			render.Status(r, http.StatusInternalServerError)
@@ -131,7 +136,7 @@ func queryDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), resolver.DefaultDNSTimeout)
 	defer cancel()
 
 	msg := dns.Msg{}

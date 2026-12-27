@@ -95,6 +95,11 @@ func (t *Tun) Sort() {
 	slices.SortFunc(t.Inet6RouteAddress, netipx.ComparePrefix)
 	slices.SortFunc(t.Inet4RouteExcludeAddress, netipx.ComparePrefix)
 	slices.SortFunc(t.Inet6RouteExcludeAddress, netipx.ComparePrefix)
+	slices.SortFunc(t.LoopbackAddress, func(a, b netip.Addr) int { return a.Compare(b) })
+	slices.Sort(t.ExcludeSrcPort)
+	slices.Sort(t.ExcludeSrcPortRange)
+	slices.Sort(t.ExcludeDstPort)
+	slices.Sort(t.ExcludeDstPortRange)
 }
 
 func (t *Tun) Equal(other Tun) bool {
@@ -153,13 +158,22 @@ func (t *Tun) Equal(other Tun) bool {
 	if t.AutoRedirectIPRoute2FallbackRuleIndex != other.AutoRedirectIPRoute2FallbackRuleIndex {
 		return false
 	}
-	if !slices.Equal(t.RouteAddress, other.RouteAddress) {
-		return false
-	}
 	if t.StrictRoute != other.StrictRoute {
 		return false
 	}
-	if !slices.Equal(t.RouteAddress, other.RouteAddress) {
+	if !slices.Equal(t.LoopbackAddress, other.LoopbackAddress) {
+		return false
+	}
+	if !slices.Equal(t.ExcludeSrcPort, other.ExcludeSrcPort) {
+		return false
+	}
+	if !slices.Equal(t.ExcludeSrcPortRange, other.ExcludeSrcPortRange) {
+		return false
+	}
+	if !slices.Equal(t.ExcludeDstPort, other.ExcludeDstPort) {
+		return false
+	}
+	if !slices.Equal(t.ExcludeDstPortRange, other.ExcludeDstPortRange) {
 		return false
 	}
 	if !slices.Equal(t.RouteAddressSet, other.RouteAddressSet) {

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { api, setSecret } from '../lib/api';
 import { usePoll } from '../lib/hooks';
-import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
+import { classNames, formatBytes, formatDateTime, formatRelative, formatUnixTimestamp, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
 import { BackupsPanel } from '../components/BackupsPanel';
@@ -191,6 +191,7 @@ export function SourcesPage() {
   const poll = usePoll<ServiceResponse>(() => api.get<ServiceResponse>('/service'), 5000);
   const data = poll.data;
   const sources = data?.sources ?? [];
+  const currentSourceName = data?.current ?? '';
 
   const [busy, setBusy] = useState<string | null>(null);
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -220,6 +221,9 @@ export function SourcesPage() {
   const [contentValidation, setContentValidation] = useState<{ ok: boolean; message: string } | null>(null);
   const [contentApply, setContentApply] = useState(true);
   const [contentDirty, setContentDirty] = useState(false);
+  const contentRequestRef = useRef(0);
+  const activateDiffRequestRef = useRef(0);
+  const refreshDiffRequestRef = useRef(0);
 
   const [activateTarget, setActivateTarget] = useState<string | null>(null);
   const [activateDiff, setActivateDiff] = useState<ConfigDiff | null>(null);
@@ -229,6 +233,9 @@ export function SourcesPage() {
 
   const [refreshConfirmTarget, setRefreshConfirmTarget] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState('');
+  const [refreshDiff, setRefreshDiff] = useState<ConfigDiff | null>(null);
+  const [refreshDiffLoading, setRefreshDiffLoading] = useState(false);
+  const [refreshDiffError, setRefreshDiffError] = useState('');
   const [serviceForm, setServiceForm] = useState<ServiceForm>({
     externalController: '',
     externalControllerTLS: '',
@@ -319,10 +326,12 @@ export function SourcesPage() {
     const source = buildSourcePayload(name);
     if (!source) return;
     setBusy('save-source');
+    let renamedFrom: string | null = null;
     try {
       let targetName = name;
       if (editingName && name !== editingName) {
         await api.post(`/config-sources/${encodeURIComponent(editingName)}/rename`, { 'new-name': name });
+        renamedFrom = editingName;
         setEditingName(name);
         targetName = name;
       }
@@ -335,6 +344,16 @@ export function SourcesPage() {
       if (form.activate) await refreshConfig();
       window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
+      if (renamedFrom) {
+        try {
+          await api.post(`/config-sources/${encodeURIComponent(name)}/rename`, { 'new-name': renamedFrom });
+          setEditingName(renamedFrom);
+          poll.refresh();
+          window.dispatchEvent(new Event('mihomo-backups-changed'));
+        } catch {
+          // keep the renamed name if rollback fails; the error below still surfaces the save failure
+        }
+      }
       toast((err as Error).message || '保存配置源失败', 'error');
     } finally {
       setBusy(null);
@@ -366,6 +385,7 @@ export function SourcesPage() {
   };
 
   const openActivateSource = async (name: string) => {
+    const requestId = ++activateDiffRequestRef.current;
     setActivateTarget(name);
     setActivateDiff(null);
     setActivateDiffError('');
@@ -373,11 +393,13 @@ export function SourcesPage() {
     setActivateDiffLoading(true);
     try {
       const diff = await api.post<ConfigDiff>('/configs/diff', { source: name });
+      if (requestId !== activateDiffRequestRef.current) return;
       setActivateDiff(diff);
     } catch (err) {
+      if (requestId !== activateDiffRequestRef.current) return;
       setActivateDiffError((err as Error).message || '无法计算配置差异');
     } finally {
-      setActivateDiffLoading(false);
+      if (requestId === activateDiffRequestRef.current) setActivateDiffLoading(false);
     }
   };
 
@@ -399,6 +421,25 @@ export function SourcesPage() {
       toast(message, 'error');
     } finally {
       setBusy(null);
+    }
+  };
+
+  const openRefreshConfirm = async (name: string) => {
+    const requestId = ++refreshDiffRequestRef.current;
+    setRefreshConfirmTarget(name);
+    setRefreshError('');
+    setRefreshDiff(null);
+    setRefreshDiffError('');
+    setRefreshDiffLoading(true);
+    try {
+      const diff = await api.post<ConfigDiff>('/configs/diff', { source: name });
+      if (requestId !== refreshDiffRequestRef.current) return;
+      setRefreshDiff(diff);
+    } catch (err) {
+      if (requestId !== refreshDiffRequestRef.current) return;
+      setRefreshDiffError((err as Error).message || '无法计算配置差异');
+    } finally {
+      if (requestId === refreshDiffRequestRef.current) setRefreshDiffLoading(false);
     }
   };
 
@@ -424,6 +465,7 @@ export function SourcesPage() {
   };
 
   const openSourceContent = async (src: SourceStatus) => {
+    const requestId = ++contentRequestRef.current;
     setContentName(src.name);
     setContentType(src.type === 'local' ? 'local' : 'remote');
     setContentIsActive(!!src.active);
@@ -437,12 +479,14 @@ export function SourcesPage() {
     setContentDirty(false);
     try {
       const res = await api.get<SourceContentResponse>(`/config-sources/${encodeURIComponent(src.name)}/content`);
+      if (requestId !== contentRequestRef.current) return;
       setContentData(res);
       setContentText(res.content ?? '');
     } catch (err) {
+      if (requestId !== contentRequestRef.current) return;
       setContentError((err as Error).message || '读取配置内容失败');
     } finally {
-      setContentLoading(false);
+      if (requestId === contentRequestRef.current) setContentLoading(false);
     }
   };
 
@@ -517,6 +561,10 @@ export function SourcesPage() {
 
   const saveService = async (event: FormEvent) => {
     event.preventDefault();
+    if (!service) {
+      toast('服务配置尚未加载完成，请稍后重试', 'error');
+      return;
+    }
     const routingMark = Number.parseInt(serviceForm.externalControllerRoutingMark, 10);
     const oldSecret = data?.service?.secret ?? '';
     setBusy('save-service');
@@ -560,6 +608,8 @@ export function SourcesPage() {
           window.dispatchEvent(new Event('mihomo-unauthorized'));
           return;
         }
+        await refreshConfig();
+        poll.refresh();
         setReauthPrompt({ applied: false });
         return;
       }
@@ -626,9 +676,11 @@ export function SourcesPage() {
   const controlEnabled = !!(service?.['external-controller'] || service?.['external-controller-tls']);
 
   const openServiceModal = () => {
-    if (service) {
-      setServiceForm(serviceFormFrom(service));
+    if (!service) {
+      toast('服务配置尚未加载完成，请稍后重试', 'error');
+      return;
     }
+    setServiceForm(serviceFormFrom(service));
     setServiceModalOpen(true);
   };
 
@@ -795,12 +847,18 @@ export function SourcesPage() {
                         <div className="source-name-row">
                           <h3>{src.name}</h3>
                           <Badge tone={isRemote ? 'accent' : 'info'}>{isRemote ? '远程订阅' : '本地文件'}</Badge>
-                          {src.active && (
-                            <Badge tone="success">
-                              <CheckCircle2 size={11} /> 当前生效
-                            </Badge>
+                          {src.active && currentSourceName && currentSourceName !== src.name ? (
+                            <Badge tone="warning">已启用 · 当前回退 {currentSourceName}</Badge>
+                          ) : (
+                            src.active && (
+                              <Badge tone="success">
+                                <CheckCircle2 size={11} /> 当前生效
+                              </Badge>
+                            )
                           )}
-                          {src.fromCache && <Badge tone="warning">使用缓存</Badge>}
+                          {src.fromCache && (src.active || src.name === currentSourceName) && (
+                            <Badge tone="warning">使用缓存</Badge>
+                          )}
                         </div>
                         <div className="source-target mono" title={isRemote ? undefined : src.path}>
                           {isRemote ? (
@@ -841,8 +899,7 @@ export function SourcesPage() {
                         disabled={busy !== null}
                         onClick={() => {
                           if (src.active) {
-                            setRefreshError('');
-                            setRefreshConfirmTarget(src.name);
+                            void openRefreshConfirm(src.name);
                           } else {
                             void refreshSource(src.name);
                           }
@@ -928,7 +985,7 @@ export function SourcesPage() {
                           ↑ {formatBytes(sub.upload)} · ↓ {formatBytes(sub.download)}
                         </span>
                         {sub.expire > 0 && (
-                          <span>到期：{formatDateTime(new Date(sub.expire * 1000).toISOString())}</span>
+                          <span>到期：{formatUnixTimestamp(sub.expire)}</span>
                         )}
                       </div>
                     </div>
@@ -1131,7 +1188,10 @@ export function SourcesPage() {
             : `远程快照预览（只读）：${contentName}`
         }
         onClose={() => {
-          if (busy !== 'save-content') setContentModalOpen(false);
+          if (busy !== 'save-content') {
+            contentRequestRef.current += 1;
+            setContentModalOpen(false);
+          }
         }}
         width={920}
         footer={
@@ -1358,6 +1418,19 @@ export function SourcesPage() {
             <AlertTriangle size={14} />
             <span>重新加载前会自动备份当前配置；解析或应用失败时当前运行配置保持不变。</span>
           </div>
+          {refreshDiffLoading ? (
+            <div className="center-loading">
+              <Spinner size={20} /> 正在计算与当前运行配置的差异…
+            </div>
+          ) : refreshDiffError ? (
+            <div className="form-info">
+              <AlertTriangle size={14} /> 无法计算差异：{refreshDiffError}（仍可确认重新加载）
+            </div>
+          ) : refreshDiff ? (
+            <ConfigDiffView diff={refreshDiff} />
+          ) : (
+            <div className="muted">暂无差异信息，可直接确认重新加载。</div>
+          )}
           {refreshError && (
             <div className="form-error">
               <AlertTriangle size={14} /> 重新加载失败：{refreshError}

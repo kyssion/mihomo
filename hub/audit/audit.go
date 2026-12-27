@@ -85,6 +85,7 @@ func Open(path string) (*Store, error) {
 		if entry.ID >= s.nextID {
 			s.nextID = entry.ID + 1
 		}
+		redactEntry(&entry)
 		s.entries = append(s.entries, entry)
 	}
 	if err := scanner.Err(); err != nil {
@@ -94,6 +95,16 @@ func Open(path string) (*Store, error) {
 		s.entries = append([]Entry(nil), s.entries[len(s.entries)-maxEntries:]...)
 	}
 	return s, nil
+}
+
+func redactEntry(entry *Entry) {
+	if entry == nil {
+		return
+	}
+	entry.Target = redact.Text(entry.Target)
+	entry.Detail = redact.Text(entry.Detail)
+	entry.Error = redact.Text(entry.Error)
+	entry.Path = redact.Text(entry.Path)
 }
 
 // Record appends an entry, sanitizes sensitive fields and persists it.
@@ -107,9 +118,7 @@ func (s *Store) Record(entry Entry) Entry {
 	if entry.Result == "" {
 		entry.Result = "ok"
 	}
-	entry.Target = redact.Text(entry.Target)
-	entry.Detail = redact.Text(entry.Detail)
-	entry.Error = redact.Text(entry.Error)
+	redactEntry(&entry)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

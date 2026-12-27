@@ -109,14 +109,32 @@ func (p *path) Resolve(path string) string {
 	return path
 }
 
+// canonicalPath resolves symlinks for the longest existing prefix of path so
+// lexical containment checks cannot be bypassed through links to outside roots.
+func canonicalPath(path string) string {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		absolute = path
+	}
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(absolute)
+	if parent == absolute {
+		return absolute
+	}
+	return filepath.Join(canonicalPath(parent), filepath.Base(absolute))
+}
+
 // IsSafePath return true if path is a subpath of homedir (or in the SAFE_PATHS environment variable)
 func (p *path) IsSafePath(path string) bool {
 	if p.allowUnsafePath || features.CMFA {
 		return true
 	}
-	path = p.Resolve(path)
+	path = canonicalPath(p.Resolve(path))
 	for _, safePath := range p.SafePaths() {
-		if rel, err := filepath.Rel(safePath, path); err == nil {
+		safeRoot := canonicalPath(safePath)
+		if rel, err := filepath.Rel(safeRoot, path); err == nil {
 			if filepath.IsLocal(rel) {
 				return true
 			}

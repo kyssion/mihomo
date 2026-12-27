@@ -89,7 +89,7 @@ func (m *Manager) activeConfigSourceBytes() (name, sourceType string, data []byt
 		}
 		return src.Name, src.Type, data, true, "", nil
 	case config.ConfigSourceRemote:
-		data, _, err := configsource.ReadRemoteCache(m.homeDir, src.Name)
+		data, _, err := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL)
 		if err != nil {
 			return "", "", nil, false, "", err
 		}

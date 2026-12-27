@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import { api, getSecret } from '../lib/api';
+import { api, downloadFile, setSecret } from '../lib/api';
 import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Modal, Spinner } from './ui';
@@ -27,6 +27,7 @@ const REASON_LABELS: Record<string, string> = {
   'before-edit': '编辑配置源前',
   'before-source-update': '修改配置源前',
   'before-source-rename': '重命名配置源前',
+  'before-source-delete': '删除配置源前',
   'before-restore': '恢复配置前',
   imported: '导入的备份',
 };
@@ -46,6 +47,8 @@ export function BackupsPanel() {
   const [restoreTarget, setRestoreTarget] = useState<BackupMeta | null>(null);
   const [restoreError, setRestoreError] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<BackupMeta | null>(null);
+  const [reauthPrompt, setReauthPrompt] = useState<{ applied: boolean } | null>(null);
+  const [reauthBusy, setReauthBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadBackups = async (showLoading = false) => {
@@ -93,10 +96,45 @@ export function BackupsPanel() {
     setBusy('restore');
     setRestoreError('');
     try {
-      const res = await api.post<{ applied: boolean }>(
-        `/backups/${encodeURIComponent(restoreTarget.id)}/restore`,
-      );
-      toast(res?.applied ? '备份已恢复并应用到当前运行配置' : '备份已恢复', 'success');
+      const res = await api.post<{
+        applied: boolean;
+        'restart-required'?: boolean;
+        'secret-changed'?: boolean;
+        'secret-applied'?: boolean;
+        'reauth-required'?: boolean;
+      }>(`/backups/${encodeURIComponent(restoreTarget.id)}/restore`);
+      const secretChanged = !!res?.['secret-changed'];
+      if (secretChanged && res?.['reauth-required']) {
+        setRestoreTarget(null);
+        if (res['secret-applied']) {
+          try {
+            sessionStorage.setItem(
+              'mihomo.authNotice',
+              '恢复的配置备份包含新的 API 密钥，旧密钥已失效，请使用备份中的新密钥重新认证。',
+            );
+          } catch {
+            // ignore storage errors
+          }
+          setSecret('');
+          setReauthPrompt(null);
+          window.dispatchEvent(new Event('mihomo-unauthorized'));
+          return;
+        }
+        await refreshConfig();
+        setReauthPrompt({ applied: false });
+        await loadBackups();
+        return;
+      }
+      if (secretChanged && res?.['secret-applied']) {
+        setSecret('');
+        toast('备份已恢复并清除 API 密钥，控制面认证已关闭；请确认仅监听本机回环地址', 'info');
+      } else {
+        const restartNote = res?.['restart-required'] ? '（服务配置需重启内核后完全生效）' : '';
+        toast(
+          res?.applied ? `备份已恢复并应用到当前运行配置${restartNote}` : `备份已恢复${restartNote}`,
+          'success',
+        );
+      }
       setRestoreTarget(null);
       await loadBackups();
       if (res?.applied) await refreshConfig();
@@ -106,6 +144,29 @@ export function BackupsPanel() {
       toast(message, 'error');
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handleReauth = async () => {
+    if (!reauthPrompt) return;
+    setReauthBusy(true);
+    try {
+      await api.post('/restart');
+      toast('已发送重启指令，重启完成后将进入重新认证页面', 'info');
+      window.setTimeout(() => {
+        try {
+          sessionStorage.setItem('mihomo.authNotice', '内核已重启，请使用恢复备份中的新 API 密钥重新认证。');
+        } catch {
+          // ignore storage errors
+        }
+        setSecret('');
+        setReauthPrompt(null);
+        setReauthBusy(false);
+        window.dispatchEvent(new Event('mihomo-unauthorized'));
+      }, 1500);
+    } catch (err) {
+      setReauthBusy(false);
+      toast((err as Error).message || '重启内核失败', 'error');
     }
   };
 
@@ -128,30 +189,7 @@ export function BackupsPanel() {
   const downloadBackup = async (backup: BackupMeta) => {
     setBusy(`download:${backup.id}`);
     try {
-      const headers = new Headers();
-      const secret = getSecret();
-      if (secret) headers.set('Authorization', `Bearer ${secret}`);
-      const res = await fetch(`/backups/${encodeURIComponent(backup.id)}/download`, { headers });
-      if (!res.ok) {
-        const text = await res.text();
-        let message = `${res.status} ${res.statusText}`;
-        try {
-          const parsed = JSON.parse(text);
-          if (typeof parsed?.message === 'string') message = parsed.message;
-        } catch {
-          // ignore
-        }
-        throw new Error(message);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `mihomo-backup-${backup.id}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await downloadFile(`/backups/${encodeURIComponent(backup.id)}/download`, `mihomo-backup-${backup.id}.json`);
       toast('备份文件已开始下载', 'success');
     } catch (err) {
       toast((err as Error).message || '下载备份失败', 'error');
@@ -383,6 +421,42 @@ export function BackupsPanel() {
         <p className="modal-text">
           确定删除这份备份（{deleteTarget ? backupKindLabel(deleteTarget) : ''}）吗？删除后无法恢复。
         </p>
+      </Modal>
+
+      <Modal
+        open={reauthPrompt !== null}
+        title="恢复的服务配置包含新的 API 密钥，需要重新认证"
+        onClose={() => {
+          if (!reauthBusy) setReauthPrompt(null);
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={reauthBusy}
+              onClick={() => setReauthPrompt(null)}
+            >
+              稍后手动重启
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={reauthBusy}
+              onClick={() => void handleReauth()}
+            >
+              {reauthBusy ? <Spinner size={14} /> : <RotateCcw size={14} />}
+              立即重启并重新认证
+            </button>
+          </>
+        }
+      >
+        <div className="modal-text">
+          <p>
+            备份已恢复并写入 service.yaml，其中包含新的 API 密钥。由于控制面启动时未启用认证，新密钥需要重启内核后才会生效并强制重新认证。
+          </p>
+          <p className="muted">可以点击「立即重启并重新认证」自动重启并进入登录页，或稍后手动重启内核并使用备份中的新密钥登录。</p>
+        </div>
       </Modal>
     </>
   );

@@ -52,3 +52,13 @@ func TestListFakeIP(t *testing.T) {
 		}
 	}
 }
+
+func TestFlushFakeIPNilDatabase(t *testing.T) {
+	var nilStore *FakeIpStore
+	if err := nilStore.FlushFakeIP(); err == nil {
+		t.Fatal("expected nil store flush to return an error")
+	}
+	if err := (&FakeIpStore{}).FlushFakeIP(); err == nil {
+		t.Fatal("expected uninitialized store flush to return an error")
+	}
+}

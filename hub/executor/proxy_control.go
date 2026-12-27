@@ -48,6 +48,8 @@ func pauseProxyLocked() error {
 		return nil
 	}
 	proxyPaused = true
+	tunnel.OnSuspend()
+	stopNTP()
 	listener.CloseAllProxyListeners(tunnel.Tunnel)
 	tproxy.CleanupTProxyIPTables()
 	dns.ReCreateServer("", nil, nil)
@@ -66,10 +68,12 @@ func resumeProxyLocked() error {
 	cfg := currentConfig
 	proxyPaused = false
 	updateDNS(cfg.DNS, cfg.General.IPv6)
+	updateNTP(cfg.NTP)
 	updateListeners(cfg.General, cfg.Listeners, true)
 	updateTun(cfg.General)
 	updateIPTables(cfg)
 	updateTunnels(cfg.Tunnels)
+	tunnel.OnRunning()
 	log.Infoln("[Proxy] proxy resumed")
 	return nil
 }
@@ -78,6 +82,31 @@ func closeAllProxyConnections() {
 	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
 		_ = c.Close()
 		return true
+	})
+}
+
+// SnapshotGeneral returns a copy of the effective general configuration so
+// callers can roll back a runtime patch when persistence fails.
+func SnapshotGeneral() *config.General {
+	mux.Lock()
+	defer mux.Unlock()
+	if currentConfig == nil || currentConfig.General == nil {
+		return nil
+	}
+	return cloneGeneral(currentConfig.General)
+}
+
+// RestoreGeneral reapplies a previously snapshotted general configuration.
+func RestoreGeneral(before *config.General) error {
+	if before == nil {
+		return errors.New("nil general snapshot")
+	}
+	restored := cloneGeneral(before)
+	if restored == nil {
+		return errors.New("empty general snapshot")
+	}
+	return PatchGeneral(func(current *config.General) {
+		*current = *restored
 	})
 }
 
@@ -124,6 +153,7 @@ func applyGeneralPatchLocked(general *config.General) {
 	}
 	updater.SetGeoAutoUpdate(general.GeoAutoUpdate)
 	updater.SetGeoUpdateInterval(general.GeoUpdateInterval)
+	updater.RegisterGeoUpdater()
 
 	if !proxyPaused {
 		listener.ReCreateHTTP(general.Port, tunnel.Tunnel)

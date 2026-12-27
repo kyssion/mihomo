@@ -25,9 +25,9 @@ export function LogsPage() {
   const autoScrollRef = useRef(autoScroll);
   autoScrollRef.current = autoScroll;
   const containerRef = useRef<HTMLDivElement>(null);
+  const pendingLogsRef = useRef<LogEntry[]>([]);
 
   const onData = useCallback((entry: StructuredLogEntry) => {
-    if (pausedRef.current) return;
     const rawLevel = entry.level ?? 'info';
     const type = rawLevel === 'warn' ? 'warning' : rawLevel;
     const item: LogEntry = {
@@ -37,12 +37,31 @@ export function LogsPage() {
       timeText: entry.time,
       fields: entry.fields,
     };
+    if (pausedRef.current) {
+      pendingLogsRef.current.push(item);
+      if (pendingLogsRef.current.length > MAX_LOGS) {
+        pendingLogsRef.current.splice(0, pendingLogsRef.current.length - MAX_LOGS);
+      }
+      return;
+    }
     setLogs((prev) => {
       const next = [...prev, item];
       if (next.length > MAX_LOGS) next.splice(0, next.length - MAX_LOGS);
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    if (paused) return;
+    const pending = pendingLogsRef.current;
+    if (pending.length === 0) return;
+    pendingLogsRef.current = [];
+    setLogs((prev) => {
+      const next = [...prev, ...pending];
+      if (next.length > MAX_LOGS) next.splice(0, next.length - MAX_LOGS);
+      return next;
+    });
+  }, [paused]);
 
   // The backend filters by level before sending logs; reconnect when level changes.
   const status = useWebSocket<StructuredLogEntry>(

@@ -1,6 +1,7 @@
 package route
 
 import (
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
 
 	"github.com/metacubex/chi"
@@ -17,6 +18,13 @@ func cacheRouter() http.Handler {
 
 func flushFakeIPPool(w http.ResponseWriter, r *http.Request) {
 	err := resolver.FlushFakeIP()
+	if err == nil && resolver.DefaultHostMapper == nil {
+		// DNS (and the in-memory mapper) is disabled; still clear persisted buckets.
+		err = cachefile.Cache().FakeIpStore().FlushFakeIP()
+		if err == nil {
+			err = cachefile.Cache().FakeIpStore6().FlushFakeIP()
+		}
+	}
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))

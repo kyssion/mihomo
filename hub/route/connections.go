@@ -39,6 +39,17 @@ func getConnectionHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func getConnections(w http.ResponseWriter, r *http.Request) {
+	intervalStr := r.URL.Query().Get("interval")
+	interval := 1000
+	if intervalStr != "" {
+		t, err := strconv.Atoi(intervalStr)
+		if err != nil || t <= 0 || t > 3600000 {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, newError("interval must be between 1 and 3600000 milliseconds"))
+			return
+		}
+		interval = t
+	}
 	if !(r.Header.Get("Upgrade") == "websocket") {
 		snapshot := statistic.DefaultManager.Snapshot()
 		render.JSON(w, r, snapshot)
@@ -48,19 +59,6 @@ func getConnections(w http.ResponseWriter, r *http.Request) {
 	conn, _, err := wsUpgrade(r, w)
 	if err != nil {
 		return
-	}
-
-	intervalStr := r.URL.Query().Get("interval")
-	interval := 1000
-	if intervalStr != "" {
-		t, err := strconv.Atoi(intervalStr)
-		if err != nil {
-			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, ErrBadRequest)
-			return
-		}
-
-		interval = t
 	}
 
 	buf := &bytes.Buffer{}

@@ -52,9 +52,13 @@ export function usePoll<T>(
   useEffect(() => {
     let cancelled = false;
     let running = false;
+    let queued = false;
 
     const run = async (silent: boolean) => {
-      if (running) return;
+      if (running) {
+        queued = true;
+        return;
+      }
       running = true;
       if (!silent) setRefreshing(true);
       try {
@@ -70,6 +74,10 @@ export function usePoll<T>(
         if (!cancelled) {
           setLoading(false);
           setRefreshing(false);
+        }
+        if (queued && !cancelled) {
+          queued = false;
+          void run(true);
         }
       }
     };

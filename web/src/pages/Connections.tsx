@@ -199,9 +199,13 @@ export function ConnectionsPage() {
     useCallback((data) => setWsSnapshot(data), []),
   );
 
+  useEffect(() => {
+    if (wsStatus !== 'open') setWsSnapshot(null);
+  }, [wsStatus]);
+
   const poll = usePoll<ConnectionsSnapshot>(() => api.get<ConnectionsSnapshot>('/connections'), wsStatus === 'open' ? null : 3000);
 
-  const snapshot = wsSnapshot ?? poll.data;
+  const snapshot = wsStatus === 'open' ? wsSnapshot ?? poll.data : poll.data;
   const connections = useMemo(() => snapshot?.connections ?? [], [snapshot]);
 
   useEffect(() => {

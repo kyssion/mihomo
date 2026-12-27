@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
@@ -22,26 +23,36 @@ import (
 )
 
 var (
+	geoStateMu     sync.Mutex
 	autoUpdate     bool
 	updateInterval int
+	geoCancel      context.CancelFunc
 
 	updatingGeo atomic.Bool
 )
 
 func GeoAutoUpdate() bool {
+	geoStateMu.Lock()
+	defer geoStateMu.Unlock()
 	return autoUpdate
 }
 
 func GeoUpdateInterval() int {
+	geoStateMu.Lock()
+	defer geoStateMu.Unlock()
 	return updateInterval
 }
 
 func SetGeoAutoUpdate(newAutoUpdate bool) {
+	geoStateMu.Lock()
 	autoUpdate = newAutoUpdate
+	geoStateMu.Unlock()
 }
 
 func SetGeoUpdateInterval(newGeoUpdateInterval int) {
+	geoStateMu.Lock()
 	updateInterval = newGeoUpdateInterval
+	geoStateMu.Unlock()
 }
 
 func UpdateMMDB() (err error) {
@@ -231,14 +242,30 @@ func getUpdateTime() (time time.Time, err error) {
 	return
 }
 
+// RegisterGeoUpdater starts, restarts or stops the Geo auto-update loop
+// according to the current auto-update flag and interval.
 func RegisterGeoUpdater() {
-	if updateInterval <= 0 {
-		log.Errorln("[GEO] Invalid update interval: %d", updateInterval)
+	geoStateMu.Lock()
+	if geoCancel != nil {
+		geoCancel()
+		geoCancel = nil
+	}
+	if !autoUpdate {
+		geoStateMu.Unlock()
 		return
 	}
+	interval := updateInterval
+	if interval <= 0 {
+		geoStateMu.Unlock()
+		log.Errorln("[GEO] Invalid update interval: %d", interval)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	geoCancel = cancel
+	geoStateMu.Unlock()
 
 	go func() {
-		ticker := time.NewTicker(time.Duration(updateInterval) * time.Hour)
+		ticker := time.NewTicker(time.Duration(interval) * time.Hour)
 		defer ticker.Stop()
 
 		lastUpdate, err := getUpdateTime()
@@ -248,18 +275,23 @@ func RegisterGeoUpdater() {
 		}
 
 		log.Infoln("[GEO] last update time %s", lastUpdate)
-		if lastUpdate.Add(time.Duration(updateInterval) * time.Hour).Before(time.Now()) {
-			log.Infoln("[GEO] Database has not been updated for %v, update now", time.Duration(updateInterval)*time.Hour)
+		if lastUpdate.Add(time.Duration(interval) * time.Hour).Before(time.Now()) {
+			log.Infoln("[GEO] Database has not been updated for %v, update now", time.Duration(interval)*time.Hour)
 			if err := UpdateGeoDatabases(); err != nil {
 				log.Errorln("[GEO] Failed to update GEO database: %s", err.Error())
 				return
 			}
 		}
 
-		for range ticker.C {
-			log.Infoln("[GEO] updating database every %d hours", updateInterval)
-			if err := UpdateGeoDatabases(); err != nil {
-				log.Errorln("[GEO] Failed to update GEO database: %s", err.Error())
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				log.Infoln("[GEO] updating database every %d hours", interval)
+				if err := UpdateGeoDatabases(); err != nil {
+					log.Errorln("[GEO] Failed to update GEO database: %s", err.Error())
+				}
 			}
 		}
 	}()

@@ -12,7 +12,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/inbound"
@@ -36,10 +35,11 @@ import (
 var (
 	uiPath = ""
 
-	httpServer *http.Server
-	tlsServer  *http.Server
-	unixServer *http.Server
-	pipeServer *http.Server
+	serverApplyMu sync.Mutex
+	httpServer    *http.Server
+	tlsServer     *http.Server
+	unixServer    *http.Server
+	pipeServer    *http.Server
 
 	embedMode = false
 
@@ -47,8 +47,9 @@ var (
 )
 
 type secretHolder struct {
-	mu     sync.RWMutex
-	secret string
+	mu          sync.RWMutex
+	secret      string
+	authEnabled bool
 }
 
 func (h *secretHolder) Get() string {
@@ -61,6 +62,24 @@ func (h *secretHolder) Set(secret string) {
 	h.mu.Lock()
 	h.secret = secret
 	h.mu.Unlock()
+}
+
+func (h *secretHolder) EnableAuth() {
+	h.mu.Lock()
+	h.authEnabled = true
+	h.mu.Unlock()
+}
+
+func (h *secretHolder) DisableAuth() {
+	h.mu.Lock()
+	h.authEnabled = false
+	h.mu.Unlock()
+}
+
+func (h *secretHolder) AuthEnabled() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.authEnabled
 }
 
 func setRuntimeSecret(secret string) {
@@ -115,7 +134,38 @@ func (c Cors) Apply(r chi.Router) {
 	}).Handler)
 }
 
+type runtimeControllerState struct {
+	mu       sync.RWMutex
+	recorded bool
+	addr     string
+	tlsAddr  string
+	unixAddr string
+	pipeAddr string
+}
+
+var runtimeController runtimeControllerState
+
+func recordRuntimeController(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	runtimeController.mu.Lock()
+	runtimeController.recorded = true
+	runtimeController.addr = cfg.Addr
+	runtimeController.tlsAddr = cfg.TLSAddr
+	runtimeController.unixAddr = cfg.UnixAddr
+	runtimeController.pipeAddr = cfg.PipeAddr
+	runtimeController.mu.Unlock()
+}
+
+func currentRuntimeController() (addr, tlsAddr, unixAddr, pipeAddr string, recorded bool) {
+	runtimeController.mu.RLock()
+	defer runtimeController.mu.RUnlock()
+	return runtimeController.addr, runtimeController.tlsAddr, runtimeController.unixAddr, runtimeController.pipeAddr, runtimeController.recorded
+}
+
 func ReCreateServer(cfg *Config) {
+	recordRuntimeController(cfg)
 	go start(cfg)
 	go startTLS(cfg)
 	go startUnix(cfg)
@@ -133,25 +183,53 @@ func SetUIPath(path string) {
 }
 
 func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
+	return buildRouter(isDebug, secret, dohServer, cors, true)
+}
+
+func buildRouter(isDebug bool, secret string, dohServer string, cors Cors, manageAuth bool) *chi.Mux {
 	startOverviewBackgroundTasks()
 	r := chi.NewRouter()
 	cors.Apply(r)
-	if isDebug {
+	r.Group(func(r chi.Router) {
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Body != nil {
+					req.Body = http.MaxBytesReader(w, req.Body, 32<<20)
+				}
+				next.ServeHTTP(w, req)
+			})
+		})
+		if manageAuth {
+			runtimeSecretHolder.Set(secret)
+			if secret != "" {
+				runtimeSecretHolder.EnableAuth()
+				r.Use(authentication(runtimeSecretHolder))
+			} else {
+				runtimeSecretHolder.DisableAuth()
+			}
+		} else if secret != "" {
+			runtimeSecretHolder.Set(secret)
+			runtimeSecretHolder.EnableAuth()
+			r.Use(authentication(runtimeSecretHolder))
+		}
 		r.Mount("/debug", func() http.Handler {
-			r := chi.NewRouter()
-			r.Put("/gc", func(w http.ResponseWriter, r *http.Request) {
+			debugRouter := chi.NewRouter()
+			debugRouter.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if log.Level() != log.DEBUG {
+						http.NotFound(w, r)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			debugRouter.Put("/gc", func(w http.ResponseWriter, r *http.Request) {
 				debug.FreeOSMemory()
 			})
 			handler := middleware.Profiler
-			r.Mount("/", handler())
-			return r
+			debugRouter.Mount("/", handler())
+			return debugRouter
 		}())
-	}
-	r.Group(func(r chi.Router) {
-		if secret != "" {
-			runtimeSecretHolder.Set(secret)
-			r.Use(authentication(runtimeSecretHolder))
-		}
 		r.Get("/", hello)
 		r.Get("/logs", getLogs)
 		r.Get("/traffic", traffic)
@@ -207,108 +285,111 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
 }
 
 func start(cfg *Config) {
-	// first stop existing server
+	serverApplyMu.Lock()
 	if httpServer != nil {
 		_ = httpServer.Close()
 		httpServer = nil
 	}
-
-	// handle addr
-	if len(cfg.Addr) > 0 {
-		lc := inbound.NewListenConfig()
-		lc.SetRouteMark(cfg.RoutingMark)
-		l, err := lc.Listen(context.Background(), "tcp", cfg.Addr)
-		if err != nil {
-			log.Errorln("External controller listen error: %s", err)
-			return
-		}
-		log.Infoln("RESTful API listening at: %s", l.Addr().String())
-
-		server := &http.Server{
-			Handler: router(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors),
-		}
-		httpServer = server
-		if err = server.Serve(l); err != nil {
-			log.Errorln("External controller serve error: %s", err)
-		}
+	if len(cfg.Addr) == 0 {
+		serverApplyMu.Unlock()
+		return
+	}
+	lc := inbound.NewListenConfig()
+	lc.SetRouteMark(cfg.RoutingMark)
+	l, err := lc.Listen(context.Background(), "tcp", cfg.Addr)
+	if err != nil {
+		serverApplyMu.Unlock()
+		log.Errorln("External controller listen error: %s", err)
+		return
+	}
+	log.Infoln("RESTful API listening at: %s", l.Addr().String())
+	server := &http.Server{Handler: router(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors)}
+	httpServer = server
+	serverApplyMu.Unlock()
+	if err = server.Serve(l); err != nil {
+		log.Errorln("External controller serve error: %s", err)
 	}
 }
 
 func startTLS(cfg *Config) {
-	// first stop existing server
+	serverApplyMu.Lock()
 	if tlsServer != nil {
 		_ = tlsServer.Close()
 		tlsServer = nil
 	}
-
-	// handle tlsAddr
-	if len(cfg.TLSAddr) > 0 {
-		certLoader, err := ca.NewTLSKeyPairLoader(cfg.Certificate, cfg.PrivateKey)
+	if len(cfg.TLSAddr) == 0 {
+		serverApplyMu.Unlock()
+		return
+	}
+	certLoader, err := ca.NewTLSKeyPairLoader(cfg.Certificate, cfg.PrivateKey)
+	if err != nil {
+		serverApplyMu.Unlock()
+		log.Errorln("External controller tls listen error: %s", err)
+		return
+	}
+	lc := inbound.NewListenConfig()
+	lc.SetRouteMark(cfg.RoutingMark)
+	l, err := lc.Listen(context.Background(), "tcp", cfg.TLSAddr)
+	if err != nil {
+		serverApplyMu.Unlock()
+		log.Errorln("External controller tls listen error: %s", err)
+		return
+	}
+	log.Infoln("RESTful API tls listening at: %s", l.Addr().String())
+	tlsConfig := &tls.Config{Time: ntp.Now}
+	tlsConfig.NextProtos = []string{"h2", "http/1.1"}
+	tlsConfig.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return certLoader()
+	}
+	tlsConfig.ClientAuth = ca.ClientAuthTypeFromString(cfg.ClientAuthType)
+	if len(cfg.ClientAuthCert) > 0 {
+		if tlsConfig.ClientAuth == tls.NoClientCert {
+			tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
+		}
+	}
+	if tlsConfig.ClientAuth == tls.VerifyClientCertIfGiven || tlsConfig.ClientAuth == tls.RequireAndVerifyClientCert {
+		pool, err := ca.LoadCertificates(cfg.ClientAuthCert)
 		if err != nil {
+			_ = l.Close()
+			serverApplyMu.Unlock()
 			log.Errorln("External controller tls listen error: %s", err)
 			return
 		}
-
-		lc := inbound.NewListenConfig()
-		lc.SetRouteMark(cfg.RoutingMark)
-		l, err := lc.Listen(context.Background(), "tcp", cfg.TLSAddr)
-		if err != nil {
-			log.Errorln("External controller tls listen error: %s", err)
-			return
-		}
-
-		log.Infoln("RESTful API tls listening at: %s", l.Addr().String())
-		tlsConfig := &tls.Config{Time: ntp.Now}
-		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
-		tlsConfig.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return certLoader()
-		}
-		tlsConfig.ClientAuth = ca.ClientAuthTypeFromString(cfg.ClientAuthType)
-		if len(cfg.ClientAuthCert) > 0 {
-			if tlsConfig.ClientAuth == tls.NoClientCert {
-				tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
-			}
-		}
-		if tlsConfig.ClientAuth == tls.VerifyClientCertIfGiven || tlsConfig.ClientAuth == tls.RequireAndVerifyClientCert {
-			pool, err := ca.LoadCertificates(cfg.ClientAuthCert)
-			if err != nil {
-				log.Errorln("External controller tls listen error: %s", err)
-				return
-			}
-			tlsConfig.ClientCAs = pool
-		}
-
-		if cfg.EchKey != "" {
-			err = ech.LoadECHKey(cfg.EchKey, tlsConfig)
-			if err != nil {
-				log.Errorln("External controller tls serve error: %s", err)
-				return
-			}
-		}
-		server := &http.Server{
-			Handler: router(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors),
-		}
-		tlsServer = server
-		if err = server.Serve(tls.NewListener(l, tlsConfig)); err != nil {
+		tlsConfig.ClientCAs = pool
+	}
+	if cfg.EchKey != "" {
+		if err := ech.LoadECHKey(cfg.EchKey, tlsConfig); err != nil {
+			_ = l.Close()
+			serverApplyMu.Unlock()
 			log.Errorln("External controller tls serve error: %s", err)
+			return
 		}
+	}
+	server := &http.Server{Handler: router(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors)}
+	tlsServer = server
+	serverApplyMu.Unlock()
+	if err = server.Serve(tls.NewListener(l, tlsConfig)); err != nil {
+		log.Errorln("External controller tls serve error: %s", err)
 	}
 }
 
 func startUnix(cfg *Config) {
-	// first stop existing server
+	serverApplyMu.Lock()
 	if unixServer != nil {
 		_ = unixServer.Close()
 		unixServer = nil
 	}
-
-	// handle addr
-	if len(cfg.UnixAddr) > 0 {
+	if len(cfg.UnixAddr) == 0 {
+		serverApplyMu.Unlock()
+		return
+	}
+	{
 		addr := C.Path.Resolve(cfg.UnixAddr)
 
 		dir := filepath.Dir(addr)
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
+				serverApplyMu.Unlock()
 				log.Errorln("External controller unix listen error: %s", err)
 				return
 			}
@@ -321,22 +402,41 @@ func startUnix(cfg *Config) {
 		// (see the notes section in the man page for AF_UNIX) before any other socket can be bound to the same address.
 		// The same applies to Windows unix sockets, except that, DeleteFile (or any other file delete API)
 		// should be used to delete the socket file prior to calling bind with the same path.
-		_ = syscall.Unlink(addr)
+		if info, statErr := os.Lstat(addr); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeSocket == 0 {
+				serverApplyMu.Unlock()
+				log.Errorln("External controller unix listen error: refusing to remove non-socket path %s", addr)
+				return
+			}
+			if removeErr := os.Remove(addr); removeErr != nil {
+				serverApplyMu.Unlock()
+				log.Errorln("External controller unix listen error: remove stale socket %s: %s", addr, removeErr)
+				return
+			}
+		} else if !os.IsNotExist(statErr) {
+			serverApplyMu.Unlock()
+			log.Errorln("External controller unix listen error: inspect %s: %s", addr, statErr)
+			return
+		}
 
 		lc := inbound.NewListenConfig()
 		lc.SetRouteMark(0) // don't set route mark for unix socket
 		l, err := lc.Listen(context.Background(), "unix", addr)
 		if err != nil {
+			serverApplyMu.Unlock()
 			log.Errorln("External controller unix listen error: %s", err)
 			return
 		}
-		_ = os.Chmod(addr, 0o666)
+		if chmodErr := os.Chmod(addr, 0o600); chmodErr != nil {
+			log.Warnln("External controller unix chmod error: %s", chmodErr)
+		}
 		log.Infoln("RESTful API unix listening at: %s", l.Addr().String())
 
 		server := &http.Server{
-			Handler: router(cfg.IsDebug, "", cfg.DohServer, cfg.Cors),
+			Handler: buildRouter(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors, true),
 		}
 		unixServer = server
+		serverApplyMu.Unlock()
 		if err = server.Serve(l); err != nil {
 			log.Errorln("External controller unix serve error: %s", err)
 		}
@@ -344,30 +444,35 @@ func startUnix(cfg *Config) {
 }
 
 func startPipe(cfg *Config) {
-	// first stop existing server
+	serverApplyMu.Lock()
 	if pipeServer != nil {
 		_ = pipeServer.Close()
 		pipeServer = nil
 	}
-
-	// handle addr
-	if len(cfg.PipeAddr) > 0 {
+	if len(cfg.PipeAddr) == 0 {
+		serverApplyMu.Unlock()
+		return
+	}
+	{
 		if !strings.HasPrefix(cfg.PipeAddr, "\\\\.\\pipe\\") { // windows namedpipe must start with "\\.\pipe\"
+			serverApplyMu.Unlock()
 			log.Errorln("External controller pipe listen error: windows namedpipe must start with \"\\\\.\\pipe\\\"")
 			return
 		}
 
 		l, err := inbound.ListenNamedPipe(cfg.PipeAddr)
 		if err != nil {
+			serverApplyMu.Unlock()
 			log.Errorln("External controller pipe listen error: %s", err)
 			return
 		}
 		log.Infoln("RESTful API pipe listening at: %s", l.Addr().String())
 
 		server := &http.Server{
-			Handler: router(cfg.IsDebug, "", cfg.DohServer, cfg.Cors),
+			Handler: buildRouter(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors, true),
 		}
 		pipeServer = server
+		serverApplyMu.Unlock()
 		if err = server.Serve(l); err != nil {
 			log.Errorln("External controller pipe serve error: %s", err)
 		}

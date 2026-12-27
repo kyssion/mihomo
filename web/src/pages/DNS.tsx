@@ -292,6 +292,10 @@ export function DNSPage() {
   const saveDnsConfig = async (event: FormEvent) => {
     event.preventDefault();
     if (!dnsForm) return;
+    if (!serviceInfo) {
+      toast('DNS 配置尚未加载完成，请稍后重试', 'error');
+      return;
+    }
     let policy: Record<string, unknown> | null = null;
     const rawPolicy = dnsForm.nameserverPolicy.trim();
     if (rawPolicy) {
@@ -361,6 +365,10 @@ export function DNSPage() {
   };
 
   const resetDnsOverride = async () => {
+    if (!serviceInfo) {
+      toast('DNS 配置尚未加载完成，请稍后重试', 'error');
+      return;
+    }
     setBusy('reset-dns');
     try {
       await api.patch('/service', { reset: ['dns'], apply: true });

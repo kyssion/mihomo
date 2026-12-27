@@ -189,7 +189,15 @@ func (u *URLTest) Proxies() []C.Proxy {
 }
 
 func (u *URLTest) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (map[string]uint16, error) {
-	return u.GroupBase.URLTest(ctx, u.testUrl, expectedStatus)
+	if url == "" {
+		url = u.testUrl
+	}
+	if len(expectedStatus) == 0 && u.expectedStatus != "" {
+		if parsed, err := utils.NewUnsignedRanges[uint16](u.expectedStatus); err == nil {
+			expectedStatus = parsed
+		}
+	}
+	return u.GroupBase.URLTest(ctx, url, expectedStatus)
 }
 
 func NewURLTest(option GroupCommonOption, urlTestOption URLTestOption, emptyFallback C.Proxy, providers []P.ProxyProvider) (*URLTest, error) {

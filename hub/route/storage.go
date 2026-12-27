@@ -2,6 +2,7 @@ package route
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 
 	"github.com/metacubex/mihomo/component/profile/cachefile"
@@ -69,8 +70,10 @@ func setStorage(w http.ResponseWriter, r *http.Request) {
 	if err := cachefile.Cache().SetStorage(key, data); err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "storage", "storage.update", key, "保存持久化存储键值失败", err)
 		return
 	}
+	recordAudit(r, "storage", "storage.update", key, fmt.Sprintf("保存持久化存储键值（%d 字节）", len(data)), nil)
 	render.NoContent(w, r)
 }
 
@@ -79,7 +82,9 @@ func deleteStorage(w http.ResponseWriter, r *http.Request) {
 	if err := cachefile.Cache().DeleteStorage(key); err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "storage", "storage.delete", key, "删除持久化存储键值失败", err)
 		return
 	}
+	recordAudit(r, "storage", "storage.delete", key, "删除持久化存储键值", nil)
 	render.NoContent(w, r)
 }

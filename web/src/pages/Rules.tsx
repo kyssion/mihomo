@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   CheckCheck,
   ChevronDown,
@@ -97,6 +97,12 @@ export function RulesPage() {
   const [enablingAll, setEnablingAll] = useState(false);
   const [limit, setLimit] = useState(200);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const onHashChange = () => setSearch(getHashQueryParam('search'));
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const poll = usePoll<RulesResponse>(
     () => api.get<RulesResponse>(`/rules?window=${statsWindow}`),
@@ -370,17 +376,16 @@ export function RulesPage() {
               <option value="enabled">已启用</option>
               <option value="disabled">已禁用</option>
             </select>
-            {stats.disabled > 0 && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => void enableAllRules()}
-                disabled={enablingAll}
-              >
-                {enablingAll ? <Spinner /> : <CheckCheck size={15} />}
-                全部启用
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void enableAllRules()}
+              disabled={enablingAll}
+              title="启用全部规则并清除 service.yaml 中持久化的禁用记录"
+            >
+              {enablingAll ? <Spinner /> : <CheckCheck size={15} />}
+              全部启用
+            </button>
             <button type="button" className="btn btn-secondary" onClick={() => void resetStats()} disabled={resetting}>
               {resetting ? <Spinner /> : <RotateCcw size={15} />}
               重置统计

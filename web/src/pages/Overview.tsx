@@ -27,7 +27,9 @@ import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
 import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import { TrafficChart, type TrafficPoint } from '../components/TrafficChart';
+import { ConfigDiffView } from '../components/ConfigDiffView';
 import type {
+  ConfigDiff,
   ConfigSummary,
   ConnectionsSnapshot,
   HealthReport,
@@ -93,6 +95,10 @@ export function OverviewPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [geoInterval, setGeoInterval] = useState('24');
   const [confirmReload, setConfirmReload] = useState(false);
+  const [reloadDiff, setReloadDiff] = useState<ConfigDiff | null>(null);
+  const [reloadDiffLoading, setReloadDiffLoading] = useState(false);
+  const [reloadDiffError, setReloadDiffError] = useState('');
+  const [reloadError, setReloadError] = useState('');
   const [confirmRestart, setConfirmRestart] = useState(false);
   const now = useNow(1000);
 
@@ -115,13 +121,14 @@ export function OverviewPage() {
 
   useEffect(() => {
     let active = true;
+    setHistory([]);
     const loadHistory = async () => {
       try {
         const res = await api.get<TrafficHistoryResponse>(`/traffic/history?range=${trafficRange}`);
         if (!active) return;
         setHistory((res.points ?? []).map((point) => ({ up: point.up, down: point.down })));
       } catch {
-        // keep current chart data
+        if (active) setHistory([]);
       }
     };
     void loadHistory();
@@ -208,16 +215,37 @@ export function OverviewPage() {
     if (!silent) toast('已刷新概览数据', 'info');
   };
 
+  const openReloadConfirm = async () => {
+    setConfirmReload(true);
+    setReloadDiff(null);
+    setReloadDiffError('');
+    setReloadError('');
+    const source = summary?.currentConfigSource || summary?.activeConfigSource;
+    if (!source) return;
+    setReloadDiffLoading(true);
+    try {
+      const diff = await api.post<ConfigDiff>('/configs/diff', { source });
+      setReloadDiff(diff);
+    } catch (err) {
+      setReloadDiffError((err as Error).message || '无法计算配置差异');
+    } finally {
+      setReloadDiffLoading(false);
+    }
+  };
+
   const reloadActiveConfig = async () => {
-    setConfirmReload(false);
     setBusy('reload-config');
+    setReloadError('');
     try {
       await api.post('/configs/reset');
+      setConfirmReload(false);
       await refreshConfig();
       refreshOverview(true);
       toast('当前配置源已重新加载', 'success');
     } catch (err) {
-      toast((err as Error).message || '重新加载配置源失败', 'error');
+      const message = (err as Error).message || '重新加载配置源失败';
+      setReloadError(message);
+      toast(message, 'error');
     } finally {
       setBusy(null);
     }
@@ -282,13 +310,27 @@ export function OverviewPage() {
     { label: 'TProxy', value: config?.['tproxy-port'] },
   ];
 
-  const summaryItems = [
+  const sourceHint = summary?.currentConfigSource
+    ? `当前 ${summary.currentConfigSource}${
+        summary.activeConfigSource && summary.activeConfigSource !== summary.currentConfigSource
+          ? `（已启用 ${summary.activeConfigSource}）`
+          : ''
+      }`
+    : summary?.activeConfigSource
+      ? `当前 ${summary.activeConfigSource}`
+      : '—';
+
+  const summaryItems: Array<{ label: string; value?: number | string; hint: string }> = [
     { label: '代理节点', value: summary?.proxyCount, hint: '独立节点' },
     { label: '策略组', value: summary?.proxyGroupCount, hint: 'Proxy Group' },
     { label: '规则', value: summary?.ruleCount, hint: summary?.disabledRuleCount ? `已禁用 ${summary.disabledRuleCount}` : '全部启用' },
     { label: 'Provider', value: summary?.providerCount, hint: `代理 ${summary?.proxyProviderCount ?? 0} / 规则 ${summary?.ruleProviderCount ?? 0}` },
-    { label: '监听 / 子规则', value: summary ? (summary.listenerCount ?? 0) + (summary.subRuleCount ?? 0) : undefined, hint: `监听 ${summary?.listenerCount ?? 0} / 子规则组 ${summary?.subRuleCount ?? 0}` },
-    { label: '配置源', value: summary?.configSourceCount, hint: summary?.activeConfigSource ? `当前 ${summary.activeConfigSource}` : '—' },
+    {
+      label: '监听 / 子规则组',
+      value: summary ? `${summary.listenerCount ?? 0} / ${summary.subRuleCount ?? 0}` : undefined,
+      hint: '自定义入站监听 / 子规则分组',
+    },
+    { label: '配置源', value: summary?.configSourceCount, hint: sourceHint },
   ];
 
   const visibleWarnings = healthWarnings.slice(0, 5);
@@ -492,7 +534,13 @@ export function OverviewPage() {
             {summaryItems.map((item) => (
               <div className="overview-summary-item" key={item.label}>
                 <span className="muted">{item.label}</span>
-                <strong>{item.value === undefined ? '—' : item.value.toLocaleString()}</strong>
+                <strong>
+                  {item.value === undefined
+                    ? '—'
+                    : typeof item.value === 'number'
+                      ? item.value.toLocaleString()
+                      : item.value}
+                </strong>
                 <span className="overview-summary-hint">{item.hint}</span>
               </div>
             ))}
@@ -729,7 +777,7 @@ export function OverviewPage() {
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy !== null}
-                onClick={() => setConfirmReload(true)}
+                onClick={() => void openReloadConfirm()}
               >
                 {busy === 'reload-config' ? <Spinner size={15} /> : <RotateCcw size={15} />} 重载配置源
               </button>
@@ -850,9 +898,29 @@ export function OverviewPage() {
           </>
         }
       >
-        <p className="modal-text">
-          将重新读取当前生效的配置源（远程会重新拉取，本地会重新读取文件），并按本地 service.yaml 中的覆盖配置重新应用。重载前会自动创建配置备份；若应用失败会保留当前运行配置并提示错误。
-        </p>
+        <div className="settings-form">
+          <p className="modal-text">
+            将重新读取当前生效的配置源（远程会重新拉取，本地会重新读取文件），并按本地 service.yaml 中的覆盖配置重新应用。重载前会自动创建配置备份；若应用失败会保留当前运行配置并提示错误。
+          </p>
+          {reloadDiffLoading ? (
+            <div className="center-loading">
+              <Spinner size={20} /> 正在计算与当前运行配置的差异…
+            </div>
+          ) : reloadDiffError ? (
+            <div className="form-info">
+              <AlertTriangle size={14} /> 无法计算差异：{reloadDiffError}（仍可确认重新加载）
+            </div>
+          ) : reloadDiff ? (
+            <ConfigDiffView diff={reloadDiff} />
+          ) : (
+            <div className="muted">当前为 CLI 显式配置模式，无配置源差异信息，仍可确认重新加载。</div>
+          )}
+          {reloadError && (
+            <div className="form-error">
+              <AlertTriangle size={14} /> 重新加载失败（当前配置保持不变）：{reloadError}
+            </div>
+          )}
+        </div>
       </Modal>
 
       <Modal

@@ -52,6 +52,7 @@ func (p *Pool) Entries() []Entry {
 	if p == nil || p.store == nil {
 		return nil
 	}
+	p.mux.Lock()
 	var entries []Entry
 	switch store := p.store.(type) {
 	case *memoryStore:
@@ -59,6 +60,7 @@ func (p *Pool) Entries() []Entry {
 	case *cachefileStore:
 		entries = store.Entries()
 	}
+	p.mux.Unlock()
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].Host == entries[j].Host {
 			return entries[i].IP.String() < entries[j].IP.String()
@@ -151,6 +153,11 @@ func (p *Pool) get(host string) netip.Addr {
 }
 
 func (p *Pool) FlushFakeIP() error {
+	p.mux.Lock()
+	defer p.mux.Unlock()
+	if p.store == nil {
+		return nil
+	}
 	err := p.store.FlushFakeIP()
 	if err == nil {
 		p.cycle = false
@@ -160,6 +167,11 @@ func (p *Pool) FlushFakeIP() error {
 }
 
 func (p *Pool) StoreState() {
+	p.mux.Lock()
+	defer p.mux.Unlock()
+	if p.store == nil {
+		return
+	}
 	if s, ok := p.store.(*cachefileStore); ok {
 		s.PutByHost(offsetKey, p.offset)
 		if p.cycle {

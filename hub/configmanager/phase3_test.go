@@ -155,6 +155,8 @@ func TestManagerSourceContentReadWrite(t *testing.T) {
 	}
 	meta := configsource.RemoteMeta{
 		Name:                 "remote",
+		SourceType:           configsource.CacheSourceRemote,
+		URLHash:              configsource.URLHash("https://example.com/sub"),
 		UpdatedAt:            time.Now().Add(-time.Minute),
 		CheckedAt:            time.Now(),
 		Size:                 len(phase3LocalYAML),
@@ -579,7 +581,13 @@ func TestManagerTestSourceAndRename(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	meta := configsource.RemoteMeta{Name: "sub", UpdatedAt: time.Now(), CheckedAt: time.Now()}
+	meta := configsource.RemoteMeta{
+		Name:       "sub",
+		SourceType: configsource.CacheSourceRemote,
+		URLHash:    configsource.URLHash("https://example.com/sub"),
+		UpdatedAt:  time.Now(),
+		CheckedAt:  time.Now(),
+	}
 	if err := configsource.WriteRemoteCache(m.homeDir, "sub", []byte(phase3LocalYAML), meta); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -153,13 +154,21 @@ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []b
 		err = errors.New(resp.Status)
 		return
 	}
-	var reader io.Reader = resp.Body
 	if h.sizeLimit > 0 {
-		reader = io.LimitReader(reader, h.sizeLimit)
-	}
-	buf, err = io.ReadAll(reader)
-	if err != nil {
-		return
+		buf, err = io.ReadAll(io.LimitReader(resp.Body, h.sizeLimit+1))
+		if err != nil {
+			return
+		}
+		if int64(len(buf)) > h.sizeLimit {
+			buf = nil
+			err = fmt.Errorf("provider response exceeds size limit (%d bytes)", h.sizeLimit)
+			return
+		}
+	} else {
+		buf, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return
+		}
 	}
 	hash = utils.MakeHash(buf)
 	if etag {

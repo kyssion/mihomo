@@ -25,8 +25,15 @@ export function maskURL(raw: string | undefined): string {
     }
     return url.toString();
   } catch {
-    return raw;
+    return '<无效 URL>';
   }
+}
+
+export function formatUnixTimestamp(seconds: number | null | undefined): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '-';
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return '-';
+  return formatDateTime(date.toISOString());
 }
 
 export function formatDurationFrom(startIso: string | undefined, now = Date.now()): string {

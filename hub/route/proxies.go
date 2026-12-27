@@ -92,6 +92,7 @@ func updateProxy(w http.ResponseWriter, r *http.Request) {
 	if err := selector.Set(req.Name); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(fmt.Sprintf("Selector update error: %s", err.Error())))
+		recordAudit(r, "proxy", "proxy.select", proxy.Name(), "切换代理节点失败: "+req.Name, err)
 		return
 	}
 
@@ -100,6 +101,7 @@ func updateProxy(w http.ResponseWriter, r *http.Request) {
 		// refresh tray menu
 		go SwitchProxiesCallback(proxy.Name(), req.Name)
 	}
+	recordAudit(r, "proxy", "proxy.select", proxy.Name(), "选择代理节点: "+req.Name, nil)
 	render.NoContent(w, r)
 }
 
@@ -152,6 +154,7 @@ func unfixedProxy(w http.ResponseWriter, r *http.Request) {
 	if selectAble, ok := proxy.Adapter().(outboundgroup.SelectAble); ok && proxy.Type() != C.Selector {
 		selectAble.ForceSet("")
 		cachefile.Cache().SetSelected(proxy.Name(), "")
+		recordAudit(r, "proxy", "proxy.unfix", proxy.Name(), "取消固定代理节点", nil)
 		render.NoContent(w, r)
 		return
 	}

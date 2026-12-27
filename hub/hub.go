@@ -55,6 +55,7 @@ func WithSecret(secret string) Option {
 func ApplyConfig(cfg *config.Config) {
 	applyRoute(cfg)
 	executor.ApplyConfig(cfg, true)
+	route.ResetRuleWindowStats()
 }
 
 func applyRoute(cfg *config.Config) {
@@ -130,5 +131,6 @@ func ApplyRuntimeWithService(configBytes []byte, svc *config.ServiceConfig, opti
 		option(cfg)
 	}
 	executor.ApplyConfig(cfg, true)
+	route.ResetRuleWindowStats()
 	return nil
 }

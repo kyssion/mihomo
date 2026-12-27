@@ -17,7 +17,6 @@ import (
 	"github.com/metacubex/mihomo/component/configsource"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/log"
 )
 
 const (
@@ -77,6 +76,15 @@ func isSafeBackupID(id string) bool {
 		default:
 			return false
 		}
+	}
+	stem := id
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	switch strings.ToUpper(strings.TrimRight(stem, " ")) {
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return false
 	}
 	return true
 }
@@ -192,8 +200,12 @@ func (m *Manager) ListBackups() ([]BackupMeta, error) {
 		if err := json.Unmarshal(buf, &record); err != nil {
 			continue
 		}
-		if record.ID == "" {
-			record.ID = id
+		if record.ID != "" && record.ID != id {
+			continue
+		}
+		record.ID = id
+		if !validBackupRecord(&record) {
+			continue
 		}
 		result = append(result, record.BackupMeta)
 	}
@@ -219,10 +231,33 @@ func (m *Manager) GetBackup(id string) (*BackupRecord, error) {
 	if err := json.Unmarshal(buf, &record); err != nil {
 		return nil, err
 	}
-	if record.ID == "" {
-		record.ID = id
+	if record.ID != "" && record.ID != id {
+		return nil, fmt.Errorf("backup %q id does not match its filename", id)
+	}
+	record.ID = id
+	if !validBackupRecord(&record) {
+		return nil, fmt.Errorf("backup %q failed integrity validation", id)
 	}
 	return &record, nil
+}
+
+func validBackupRecord(record *BackupRecord) bool {
+	if record == nil {
+		return false
+	}
+	size := len(record.Content)
+	if record.Size == 0 {
+		record.Size = size
+	} else if record.Size != size {
+		return false
+	}
+	sum := configsource.ContentSHA256([]byte(record.Content))
+	if record.SHA256 == "" {
+		record.SHA256 = sum
+	} else if record.SHA256 != sum {
+		return false
+	}
+	return true
 }
 
 // DeleteBackup removes a backup file.
@@ -237,48 +272,64 @@ func (m *Manager) DeleteBackup(id string) error {
 	return err
 }
 
-func (m *Manager) backupServiceFile(reason, source string) {
+func (m *Manager) backupServiceFile(reason, source string) error {
 	data, err := os.ReadFile(m.servicePath)
-	if err != nil || len(data) == 0 {
-		return
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read service.yaml before backup: %w", err)
+	}
+	if len(data) == 0 {
+		return nil
 	}
 	if _, err := m.addBackup(BackupKindServiceConfig, ServiceFileName, source, reason, data); err != nil {
-		log.Warnln("[Backup] snapshot service.yaml failed: %s", err.Error())
+		return fmt.Errorf("snapshot service.yaml before %s: %w", reason, err)
 	}
+	return nil
 }
 
-func (m *Manager) backupBeforeActiveSourceChange(reason, target string) {
-	m.backupServiceFile(reason, target)
+func (m *Manager) backupBeforeActiveSourceChange(reason, target string) error {
+	if err := m.backupServiceFile(reason, target); err != nil {
+		return err
+	}
 	svc := m.Service()
 	if svc == nil {
-		return
+		return nil
 	}
 	src, ok := svc.ActiveSource()
 	if !ok || src.Type != config.ConfigSourceLocal {
-		return
+		return nil
 	}
 	resolved := config.ResolveSourcePath(m.homeDir, src.Path)
 	data, err := os.ReadFile(resolved)
-	if err != nil || len(data) == 0 {
-		return
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read active local source before %s: %w", reason, err)
+	}
+	if len(data) == 0 {
+		return nil
 	}
 	if _, err := m.addBackup(BackupKindConfigSource, filepath.Base(resolved), src.Name, reason, data); err != nil {
-		log.Warnln("[Backup] snapshot config source %q before %s failed: %s", src.Name, reason, err.Error())
+		return fmt.Errorf("snapshot config source %q before %s: %w", src.Name, reason, err)
 	}
+	return nil
 }
 
-func (m *Manager) backupBeforeActivate(target string) {
-	m.backupBeforeActiveSourceChange("before-activate", target)
+func (m *Manager) backupBeforeActivate(target string) error {
+	return m.backupBeforeActiveSourceChange("before-activate", target)
 }
 
 // BackupBeforeReload snapshots the current service config and active local
 // config source before a manual reload of the active source.
-func (m *Manager) BackupBeforeReload() {
+func (m *Manager) BackupBeforeReload() error {
 	svc := m.Service()
 	if svc == nil {
-		return
+		return nil
 	}
-	m.backupBeforeActiveSourceChange("before-reload", svc.ActiveConfigSource)
+	return m.backupBeforeActiveSourceChange("before-reload", svc.ActiveConfigSource)
 }
 
 // CreateLocalBackups snapshots the default local Clash config and service.yaml.
@@ -305,6 +356,34 @@ func (m *Manager) CreateLocalBackups(reason string) ([]BackupMeta, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	seenLocalPaths := map[string]struct{}{m.defaultLocalPath: {}}
+	if svc := m.Service(); svc != nil {
+		for _, src := range svc.ConfigSources {
+			if src.Type != config.ConfigSourceLocal {
+				continue
+			}
+			resolved := config.ResolveSourcePath(m.homeDir, src.Path)
+			if _, exists := seenLocalPaths[resolved]; exists {
+				continue
+			}
+			seenLocalPaths[resolved] = struct{}{}
+			data, err := os.ReadFile(resolved)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return nil, err
+			}
+			if len(data) == 0 {
+				continue
+			}
+			meta, backupErr := m.addBackup(BackupKindConfigSource, filepath.Base(resolved), src.Name, reason, data)
+			if backupErr != nil {
+				return nil, backupErr
+			}
+			created = append(created, *meta)
+		}
+	}
 	if len(created) == 0 {
 		return nil, errors.New("no local configuration files found to back up")
 	}
@@ -329,7 +408,7 @@ func (m *Manager) restoreFileContent(ctx context.Context, rec *BackupRecord, tar
 			kind = BackupKindConfigSource
 		}
 		if _, err := m.addBackup(kind, filepath.Base(target), sourceName, "before-restore", oldData); err != nil {
-			log.Warnln("[Backup] snapshot before restore failed: %s", err.Error())
+			return false, fmt.Errorf("snapshot current content before restore: %w", err)
 		}
 	}
 	restoreSrc := config.ConfigSource{Name: sourceName, Type: config.ConfigSourceLocal, Path: target}
@@ -339,12 +418,23 @@ func (m *Manager) restoreFileContent(ctx context.Context, rec *BackupRecord, tar
 	if err := configsource.WriteLocal(m.homeDir, restoreSrc, data); err != nil {
 		return false, err
 	}
-	rollback := func() {
+	rollback := func() error {
 		if oldErr == nil {
-			_ = configsource.WriteLocal(m.homeDir, restoreSrc, oldData)
-		} else {
-			_ = os.Remove(target)
+			if len(oldData) > 0 {
+				if err := configsource.WriteLocal(m.homeDir, restoreSrc, oldData); err != nil {
+					return err
+				}
+				return nil
+			}
+			if err := os.WriteFile(target, oldData, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
 		}
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	svc := m.Service()
 	if svc != nil && !m.explicit {
@@ -360,7 +450,9 @@ func (m *Manager) restoreFileContent(ctx context.Context, rec *BackupRecord, tar
 		}
 		if applySource != "" {
 			if err := m.RefreshSource(ctx, applySource); err != nil {
-				rollback()
+				if rollbackErr := rollback(); rollbackErr != nil {
+					return false, fmt.Errorf("%w (rollback failed: %v)", err, rollbackErr)
+				}
 				return false, err
 			}
 			return true, nil
@@ -383,6 +475,9 @@ func (m *Manager) RestoreBackup(ctx context.Context, id string) (*BackupMeta, bo
 	}
 	switch rec.Kind {
 	case BackupKindServiceConfig:
+		if err := config.ValidateServiceConfigYAML([]byte(rec.Content)); err != nil {
+			return nil, false, fmt.Errorf("decode service backup: %w", err)
+		}
 		svc := config.DefaultServiceConfig()
 		if err := yaml.Unmarshal([]byte(rec.Content), svc); err != nil {
 			return nil, false, fmt.Errorf("decode service backup: %w", err)
@@ -390,7 +485,9 @@ func (m *Manager) RestoreBackup(ctx context.Context, id string) (*BackupMeta, bo
 		if err := svc.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
 			return nil, false, err
 		}
-		m.backupServiceFile("before-restore", rec.Source)
+		if err := m.backupServiceFile("before-restore", rec.Source); err != nil {
+			return nil, false, err
+		}
 		if err := m.UpdateServiceConfigAndApply(ctx, svc, true); err != nil {
 			return nil, false, err
 		}
@@ -440,6 +537,9 @@ func (m *Manager) ImportBackup(imp BackupImport) (*BackupMeta, error) {
 	}
 	switch kind {
 	case BackupKindServiceConfig:
+		if err := config.ValidateServiceConfigYAML(content); err != nil {
+			return nil, fmt.Errorf("decode service backup: %w", err)
+		}
 		svc := config.DefaultServiceConfig()
 		if err := yaml.Unmarshal(content, svc); err != nil {
 			return nil, fmt.Errorf("decode service backup: %w", err)

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -61,6 +61,17 @@ export function ProxiesPage() {
   const [testTimeout, setTestTimeout] = useLocalStorage<string>('mihomo.testTimeout', '5000');
   const [testExpected, setTestExpected] = useLocalStorage<string>('mihomo.testExpected', '');
 
+  useEffect(() => {
+    const onHashChange = () => {
+      const query = getHashQueryParam('search');
+      setSearch(query);
+      setProxySearch(query);
+      if (query) setShowAllProxies(true);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const poll = usePoll<ProxyData>(async () => {
     const [proxyRes, providerRes] = await Promise.all([
       api.get<{ proxies: Record<string, Proxy> }>('/proxies'),
@@ -82,6 +93,36 @@ export function ProxiesPage() {
     }
     return map;
   }, [proxiesMap, providersMap]);
+
+  useEffect(() => {
+    setLocalNow((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [groupName, selected] of Object.entries(prev)) {
+        const group = proxiesMap[groupName];
+        if (!group || group.now === selected) {
+          delete next[groupName];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [proxiesMap]);
+
+  useEffect(() => {
+    setDelays((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [name, delay] of Object.entries(prev)) {
+        const proxy = lookup.get(name);
+        if (!proxy || lastDelay(proxy) === delay) {
+          delete next[name];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [lookup]);
 
   const groups = useMemo(() => {
     const list = Object.values(proxiesMap).filter((proxy) => isGroupType(proxy.type) && (showHidden || !proxy.hidden));
@@ -645,7 +686,9 @@ export function ProxiesPage() {
                       <div className="latency-history-bar-wrap">
                         <div
                           className={classNames('latency-history-bar', `delay-bg-${delayLevel(item.delay > 0 ? item.delay : 0)}`)}
-                          style={{ width: `${Math.max(4, Math.min(100, ((item.delay > 0 ? item.delay : detailMaxDelay) / detailMaxDelay) * 100))}%` }}
+                          style={{
+                            width: `${item.delay > 0 ? Math.max(4, Math.min(100, (item.delay / detailMaxDelay) * 100)) : 4}%`,
+                          }}
                         />
                       </div>
                       <span className={classNames('delay-pill', `delay-${delayLevel(item.delay > 0 ? item.delay : 0)}`)}>

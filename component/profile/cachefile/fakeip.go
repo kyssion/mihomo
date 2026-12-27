@@ -130,6 +130,9 @@ func isPrintableHostKey(value string) bool {
 }
 
 func (c *FakeIpStore) FlushFakeIP() error {
+	if c == nil || c.CacheFile == nil || c.DB == nil {
+		return errors.New("cache database is not available")
+	}
 	err := c.DB.Batch(func(t *bbolt.Tx) error {
 		bucket := t.Bucket(c.bucketName)
 		if bucket == nil {

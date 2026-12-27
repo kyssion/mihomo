@@ -120,7 +120,11 @@ func applyConfigLocked(cfg *config.Config, force bool) {
 	updateHosts(cfg.Hosts)
 	updateGeneral(cfg.General, true)
 	updateDNS(cfg.DNS, cfg.General.IPv6)
-	updateNTP(cfg.NTP) // initialize NTP after DNS because an NTP server may be a hostname.
+	if proxyPaused {
+		stopNTP()
+	} else {
+		updateNTP(cfg.NTP) // initialize NTP after DNS because an NTP server may be a hostname.
+	}
 	updateListeners(cfg.General, cfg.Listeners, force)
 	if !proxyPaused {
 		updateTun(cfg.General) // tun should not care "force"
@@ -135,7 +139,11 @@ func applyConfigLocked(cfg *config.Config, force bool) {
 	updateProfile(cfg)
 	loadProvider(cfg.RuleProviders)
 	runtime.GC()
-	tunnel.OnRunning()
+	if proxyPaused {
+		tunnel.OnSuspend()
+	} else {
+		tunnel.OnRunning()
+	}
 	updateUpdater(cfg)
 
 	resolver.ResetConnection()
@@ -277,8 +285,12 @@ func updateNTP(c *config.NTP) {
 			c.WriteToSystem,
 		)
 	} else {
-		ntp.ReCreateNTPService("", 0, "", nil, false)
+		stopNTP()
 	}
+}
+
+func stopNTP() {
+	ntp.ReCreateNTPService("", 0, "", nil, false)
 }
 
 func updateDNS(c *config.DNS, generalIPv6 bool) {
@@ -457,6 +469,7 @@ func updateUpdater(cfg *config.Config) {
 	general := cfg.General
 	updater.SetGeoAutoUpdate(general.GeoAutoUpdate)
 	updater.SetGeoUpdateInterval(general.GeoUpdateInterval)
+	updater.RegisterGeoUpdater()
 
 	controller := cfg.Controller
 	updater.DefaultUiUpdater = updater.NewUiUpdater(controller.ExternalUI, controller.ExternalUIURL, controller.ExternalUIName)
@@ -560,7 +573,6 @@ func updateIPTables(cfg *config.Config) {
 	defer func() {
 		if err != nil {
 			log.Errorln("[IPTABLES] setting iptables failed: %s", err.Error())
-			os.Exit(2)
 		}
 	}()
 

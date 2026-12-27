@@ -1,7 +1,9 @@
 package route
 
 import (
+	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/config"
@@ -14,6 +16,8 @@ import (
 	"github.com/metacubex/chi/render"
 	"github.com/metacubex/http"
 )
+
+var ruleMutationMu sync.Mutex
 
 func ruleRouter() http.Handler {
 	startRuleWindowTracker()
@@ -125,6 +129,7 @@ func resetRuleStats(w http.ResponseWriter, r *http.Request) {
 			ruleWrapper.ResetStats()
 		}
 	}
+	ruleWindowTrackerInstance.reset()
 	recordAudit(r, "rule", "rule.reset-stats", "rules", "重置全部规则命中统计", nil)
 	render.NoContent(w, r)
 }
@@ -140,8 +145,19 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ruleMutationMu.Lock()
+	defer ruleMutationMu.Unlock()
+
 	if len(payload) != 0 {
 		rules := tunnel.Rules()
+		for index := range payload {
+			if index < 0 || index >= len(rules) {
+				render.Status(r, http.StatusBadRequest)
+				render.JSON(w, r, newError(fmt.Sprintf("rule index %d is out of range", index)))
+				recordAudit(r, "rule", "rule.disable", "rules", "规则索引越界", nil)
+				return
+			}
+		}
 		// Compute the persisted key set before mutating runtime state so a
 		// persistence failure does not leave memory and service.yaml diverged.
 		keys := make([]string, 0)
@@ -195,6 +211,8 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 
 // resetDisabledRules re-enables all rules and clears persisted disabled keys.
 func resetDisabledRules(w http.ResponseWriter, r *http.Request) {
+	ruleMutationMu.Lock()
+	defer ruleMutationMu.Unlock()
 	if m := configmanager.Current(); m != nil {
 		if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
 			svc.DisabledRules = nil

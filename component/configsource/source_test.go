@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/metacubex/mihomo/config"
 )
@@ -120,5 +121,92 @@ func TestMaskURLAndLocalRead(t *testing.T) {
 	data, err := ReadLocal(home, config.ConfigSource{Name: "local", Type: config.ConfigSourceLocal, Path: "local.yaml"})
 	if err != nil || string(data) != "mixed-port: 0\n" {
 		t.Fatalf("ReadLocal: %v %q", err, data)
+	}
+}
+
+func TestFetchRemoteHandlesNotModifiedWithLastModified(t *testing.T) {
+	body := "mixed-port: 0\nmode: rule\n"
+	const lastModified = "Wed, 21 Oct 2015 07:28:00 GMT"
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("If-Modified-Since") == lastModified {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Last-Modified", lastModified)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	home := t.TempDir()
+	src := config.ConfigSource{
+		Name:    "last-modified",
+		Type:    config.ConfigSourceRemote,
+		URL:     server.URL,
+		Timeout: 5,
+	}
+	first, err := FetchRemote(context.Background(), home, src)
+	if err != nil {
+		t.Fatalf("first FetchRemote: %v", err)
+	}
+	if first.Meta.LastModified != lastModified || first.Meta.ETag != "" {
+		t.Fatalf("unexpected first meta: %+v", first.Meta)
+	}
+	if err := WriteRemoteCache(home, src.Name, first.Data, first.Meta); err != nil {
+		t.Fatal(err)
+	}
+	second, err := FetchRemote(context.Background(), home, src)
+	if err != nil {
+		t.Fatalf("second FetchRemote 304: %v", err)
+	}
+	if !second.NotModify || second.Changed || string(second.Data) != body || second.Meta.UpdatedAt.IsZero() {
+		t.Fatalf("unexpected 304 result: %+v", second)
+	}
+	if second.Meta.CheckedAt.Before(first.Meta.CheckedAt) {
+		t.Fatalf("expected checkedAt to advance, first=%v second=%v", first.Meta.CheckedAt, second.Meta.CheckedAt)
+	}
+	if requests != 2 {
+		t.Fatalf("expected 2 requests, got %d", requests)
+	}
+}
+
+func TestFetchRemoteDoesNotReuseConditionalHeadersAcrossURLChange(t *testing.T) {
+	body := "mixed-port: 0\nmode: direct\n"
+	var sawConditional bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
+			sawConditional = true
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	name := "changed-url"
+	if err := WriteRemoteCache(home, name, []byte("mixed-port: 0\nmode: rule\n"), RemoteMeta{
+		Name:         name,
+		SourceType:   CacheSourceRemote,
+		URLHash:      URLHash("https://old.example.com/sub"),
+		UpdatedAt:    time.Now().Add(-time.Hour),
+		CheckedAt:    time.Now().Add(-time.Hour),
+		ETag:         `"old-etag"`,
+		LastModified: "Wed, 21 Oct 2015 07:28:00 GMT",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := FetchRemote(context.Background(), home, config.ConfigSource{
+		Name:    name,
+		Type:    config.ConfigSourceRemote,
+		URL:     server.URL,
+		Timeout: 5,
+	})
+	if err != nil {
+		t.Fatalf("FetchRemote new URL: %v", err)
+	}
+	if sawConditional {
+		t.Fatal("conditional headers from the previous URL were reused")
+	}
+	if res.NotModify || !res.Changed || string(res.Data) != body {
+		t.Fatalf("unexpected fetch result for new URL: %+v", res)
 	}
 }

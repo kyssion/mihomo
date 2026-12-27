@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -21,6 +21,7 @@ import {
   formatDateTime,
   formatDelay,
   formatRelative,
+  formatUnixTimestamp,
   hasRealTime,
   lastDelay,
 } from '../lib/format';
@@ -92,6 +93,16 @@ export function ProvidersPage() {
   const [configJsonError, setConfigJsonError] = useState('');
   const [headerError, setHeaderError] = useState('');
   const [configSaving, setConfigSaving] = useState(false);
+  const configRequestRef = useRef(0);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setTab(getHashQueryParam('tab') === 'rule' ? 'rule' : 'proxy');
+      setSearch(getHashQueryParam('search'));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const poll = usePoll<ProviderData>(async () => {
     const [proxyRes, ruleRes] = await Promise.all([
@@ -229,7 +240,7 @@ export function ProvidersPage() {
   const updateAllProviders = async () => {
     const targets: Array<{ name: string; kind: 'proxy' | 'rule' }> = [
       ...Object.values(proxyProviders)
-        .filter((provider) => provider.vehicleType !== 'Compatible')
+        .filter((provider) => provider.vehicleType !== 'Compatible' && provider.vehicleType !== 'Inline')
         .map((provider) => ({ name: provider.name, kind: 'proxy' as const })),
       ...Object.values(ruleProviders)
         .filter((provider) => provider.vehicleType !== 'Inline')
@@ -273,9 +284,16 @@ export function ProvidersPage() {
     const key = `test:${providerName}:${proxyName}`;
     setBusyKey(key, true);
     try {
-      const url = encodeURIComponent('https://www.gstatic.com/generate_204');
+      const provider = proxyProviders[providerName];
+      const params = new URLSearchParams({
+        url: provider?.testUrl || 'https://www.gstatic.com/generate_204',
+        timeout: '5000',
+      });
+      if (provider?.expectedStatus && provider.expectedStatus !== '*') {
+        params.set('expected', provider.expectedStatus);
+      }
       const result = await api.get<{ delay: number }>(
-        `/providers/proxies/${encodeURIComponent(providerName)}/${encodeURIComponent(proxyName)}/healthcheck?url=${url}&timeout=5000`,
+        `/providers/proxies/${encodeURIComponent(providerName)}/${encodeURIComponent(proxyName)}/healthcheck?${params.toString()}`,
       );
       toast(`${proxyName}：${formatDelay(result.delay)}`, 'success');
       poll.refresh();
@@ -287,6 +305,7 @@ export function ProvidersPage() {
   };
 
   const openProviderConfig = async (kind: 'proxy' | 'rule', name: string) => {
+    const requestId = ++configRequestRef.current;
     setConfigTarget({ kind, name });
     setConfigInfo(null);
     setConfigObject(null);
@@ -302,19 +321,22 @@ export function ProvidersPage() {
           ? `/providers/proxies/config/${encodeURIComponent(name)}`
           : `/providers/rules/config/${encodeURIComponent(name)}`;
       const info = await api.get<ProviderConfigInfo>(endpoint);
+      if (requestId !== configRequestRef.current) return;
       setConfigInfo(info);
       setConfigObject(info.config);
       setConfigText(configTextFromObject(info.config));
       setConfigHeaderText(headerTextFromObject(info.config));
     } catch (err) {
+      if (requestId !== configRequestRef.current) return;
       setConfigError((err as Error).message || '加载 Provider 配置失败');
     } finally {
-      setConfigLoading(false);
+      if (requestId === configRequestRef.current) setConfigLoading(false);
     }
   };
 
   const closeProviderConfig = () => {
     if (configSaving) return;
+    configRequestRef.current += 1;
     setConfigTarget(null);
   };
 
@@ -415,6 +437,7 @@ export function ProvidersPage() {
         res.applied ? `${configTarget.name} 配置已保存并应用` : `${configTarget.name} 配置已保存（源非当前生效源或未应用）`,
         'success',
       );
+      configRequestRef.current += 1;
       setConfigTarget(null);
       poll.refresh();
       if (res.applied) await refreshConfig();
@@ -717,7 +740,7 @@ export function ProvidersPage() {
                           </div>
                           <div className="sub-usage-foot">
                             <span>↑ {formatBytes(sub.upload)} · ↓ {formatBytes(sub.download)}</span>
-                            {sub.expire > 0 && <span>到期：{formatDateTime(new Date(sub.expire * 1000).toISOString())}</span>}
+                            {sub.expire > 0 && <span>到期：{formatUnixTimestamp(sub.expire)}</span>}
                           </div>
                         </div>
                       )}

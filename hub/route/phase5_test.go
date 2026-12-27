@@ -140,7 +140,7 @@ func TestAuditEndpointPersistenceAndRedaction(t *testing.T) {
 
 func TestServiceSecretUpdateForcesReauth(t *testing.T) {
 	setupPhase5Manager(t, phase5RouteYAML)
-	t.Cleanup(func() { setRuntimeSecret("") })
+	resetRuntimeSecretForTest(t)
 	handler := router(false, "old-secret", "", Cors{})
 
 	updateReq := httptest.NewRequest(http.MethodPut, "/service", strings.NewReader(`{"secret":"new-secret"}`))

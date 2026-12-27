@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -78,7 +79,9 @@ type Manager struct {
 	refreshCancel    context.CancelFunc
 	nextRefreshAt    time.Time
 	refreshWG        sync.WaitGroup
+	refreshMu        sync.Mutex
 	applyMu          sync.Mutex
+	serviceMu        sync.Mutex
 	lastBytes        []byte
 	lastRaw          *config.RawConfig
 }
@@ -276,6 +279,18 @@ func (m *Manager) rememberResolved(data []byte, svc *config.ServiceConfig) {
 	m.mu.Unlock()
 }
 
+// SetTemporaryConfig records a temporarily applied Clash YAML so effective
+// previews, diffs and health diagnostics match the running configuration.
+func (m *Manager) SetTemporaryConfig(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	m.mu.RLock()
+	svc := m.service
+	m.mu.RUnlock()
+	m.rememberResolved(data, svc)
+}
+
 // ValidateServiceConfig validates candidate service overlays against the last
 // resolved active Clash config without touching the persisted service.yaml.
 func (m *Manager) ValidateServiceConfig(ctx context.Context, svc *config.ServiceConfig) error {
@@ -289,11 +304,7 @@ func (m *Manager) ValidateServiceConfig(ctx context.Context, svc *config.Service
 	data := append([]byte(nil), m.lastBytes...)
 	m.mu.RUnlock()
 	if len(data) == 0 {
-		var err error
-		data, err = m.ResolveActive()
-		if err != nil {
-			return err
-		}
+		return errors.New("active configuration is not loaded")
 	}
 	_, err := config.ParseWithService(data, svc)
 	return err
@@ -306,6 +317,8 @@ func (m *Manager) UpdateServiceConfigAndApply(ctx context.Context, svc *config.S
 	if svc == nil {
 		return errors.New("nil service config")
 	}
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
 	if err := svc.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
 		return err
 	}
@@ -318,6 +331,7 @@ func (m *Manager) UpdateServiceConfigAndApply(ctx context.Context, svc *config.S
 	}
 	m.mu.RLock()
 	oldCopy, oldErr := cloneServiceConfig(m.service)
+	oldFromFile := m.serviceFromFile
 	m.mu.RUnlock()
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		return err
@@ -335,11 +349,27 @@ func (m *Manager) UpdateServiceConfigAndApply(ctx context.Context, svc *config.S
 			if saveErr := config.SaveServiceConfig(m.servicePath, oldCopy); saveErr == nil {
 				m.mu.Lock()
 				m.service = oldCopy
+				m.serviceFromFile = oldFromFile
 				m.mu.Unlock()
 				m.RestartRefresh()
+			} else {
+				return fmt.Errorf("service config apply failed: %w (rollback service.yaml failed: %v)", err, saveErr)
 			}
 		}
 		return fmt.Errorf("service config apply failed: %w", err)
+	}
+	if oldErr == nil && oldCopy != nil && oldCopy.ProxyEnabled != clone.ProxyEnabled {
+		if err := executor.SetProxyEnabled(clone.ProxyEnabled); err != nil {
+			if saveErr := config.SaveServiceConfig(m.servicePath, oldCopy); saveErr == nil {
+				m.mu.Lock()
+				m.service = oldCopy
+				m.serviceFromFile = oldFromFile
+				m.mu.Unlock()
+				_ = m.ApplyActive(ctx)
+				m.RestartRefresh()
+			}
+			return fmt.Errorf("service config proxy state failed: %w", err)
+		}
 	}
 	return nil
 }
@@ -367,12 +397,79 @@ func cloneServiceConfig(svc *config.ServiceConfig) (*config.ServiceConfig, error
 	return clone, nil
 }
 
+type remoteCacheSnapshot struct {
+	data    []byte
+	meta    configsource.RemoteMeta
+	existed bool
+}
+
+func captureRemoteCache(homeDir, name string) remoteCacheSnapshot {
+	data, meta, err := configsource.ReadRemoteCache(homeDir, name)
+	if err != nil {
+		return remoteCacheSnapshot{}
+	}
+	return remoteCacheSnapshot{
+		data:    append([]byte(nil), data...),
+		meta:    meta,
+		existed: true,
+	}
+}
+
+func restoreRemoteCache(homeDir, name string, snapshot remoteCacheSnapshot) {
+	if snapshot.existed {
+		if err := configsource.WriteRemoteCache(homeDir, name, snapshot.data, snapshot.meta); err != nil {
+			log.Warnln("[ConfigSource] restore cache %q failed: %s", name, err.Error())
+		}
+		return
+	}
+	if err := configsource.DeleteRemoteCache(homeDir, name); err != nil {
+		log.Warnln("[ConfigSource] clean cache %q failed: %s", name, err.Error())
+	}
+}
+
+// applyWithRemoteCache commits a remote snapshot cache only as part of a
+// successful apply, restoring the previous cache if the applier rejects it.
+func (m *Manager) applyWithRemoteCache(src *config.ConfigSource, svc *config.ServiceConfig, applier Applier, data []byte, meta configsource.RemoteMeta, commitCache bool) error {
+	if applier == nil {
+		return errors.New("config applier is not configured")
+	}
+	var snapshot remoteCacheSnapshot
+	if commitCache {
+		snapshot = captureRemoteCache(m.homeDir, src.Name)
+		if err := configsource.WriteRemoteCache(m.homeDir, src.Name, data, meta); err != nil {
+			restoreRemoteCache(m.homeDir, src.Name, snapshot)
+			return err
+		}
+	}
+	if err := applier(data, svc); err != nil {
+		if commitCache {
+			restoreRemoteCache(m.homeDir, src.Name, snapshot)
+		}
+		return err
+	}
+	return nil
+}
+
+func validateResolvedConfig(data []byte, svc *config.ServiceConfig) error {
+	if len(data) == 0 {
+		return errors.New("resolved configuration is empty")
+	}
+	if _, err := config.ParseWithService(data, svc); err != nil {
+		return fmt.Errorf("resolved configuration is invalid: %w", err)
+	}
+	return nil
+}
+
 // ResolveActive returns the startup Clash YAML bytes for the active source.
 func (m *Manager) ResolveActive() ([]byte, error) {
 	if m.explicit {
+		svc := m.Service()
 		if len(m.explicitBytes) > 0 {
+			if err := validateResolvedConfig(m.explicitBytes, svc); err != nil {
+				return nil, err
+			}
 			m.setCurrentSource("local")
-			m.rememberResolved(m.explicitBytes, m.Service())
+			m.rememberResolved(m.explicitBytes, svc)
 			return m.explicitBytes, nil
 		}
 		if m.explicitPath != "" {
@@ -380,8 +477,11 @@ func (m *Manager) ResolveActive() ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
+			if err := validateResolvedConfig(data, svc); err != nil {
+				return nil, err
+			}
 			m.setCurrentSource("local")
-			m.rememberResolved(data, m.Service())
+			m.rememberResolved(data, svc)
 			return data, nil
 		}
 	}
@@ -401,6 +501,11 @@ func (m *Manager) ResolveActive() ([]byte, error) {
 	case config.ConfigSourceLocal:
 		data, err := configsource.ReadLocal(m.homeDir, *src)
 		if err != nil {
+			m.setError(src.Name, err.Error())
+			return nil, err
+		}
+		if err := validateResolvedConfig(data, svc); err != nil {
+			m.setError(src.Name, err.Error())
 			return nil, err
 		}
 		_ = configsource.WriteSourceState(m.homeDir, src.Name, data)
@@ -412,22 +517,29 @@ func (m *Manager) ResolveActive() ([]byte, error) {
 	case config.ConfigSourceRemote:
 		res, err := configsource.FetchRemote(context.Background(), m.homeDir, *src)
 		if err == nil {
-			if writeErr := configsource.WriteRemoteCache(m.homeDir, src.Name, res.Data, res.Meta); writeErr != nil {
-				log.Warnln("[ConfigSource] cache %q failed: %s", src.Name, writeErr.Error())
+			if valErr := validateResolvedConfig(res.Data, svc); valErr != nil {
+				err = valErr
+				m.setError(src.Name, err.Error())
+			} else {
+				if writeErr := configsource.WriteRemoteCache(m.homeDir, src.Name, res.Data, res.Meta); writeErr != nil {
+					log.Warnln("[ConfigSource] cache %q failed: %s", src.Name, writeErr.Error())
+				}
+				m.clearError(src.Name)
+				m.setCurrentSource(src.Name)
+				m.rememberResolved(res.Data, svc)
+				return res.Data, nil
 			}
-			m.clearError(src.Name)
-			m.setCurrentSource(src.Name)
-			m.rememberResolved(res.Data, svc)
-			return res.Data, nil
 		}
-		// fetch failed: fall back to last cached snapshot
-		if data, _, cacheErr := configsource.ReadRemoteCache(m.homeDir, src.Name); cacheErr == nil {
-			log.Warnln("[ConfigSource] fetch %s failed (%s), using cached snapshot", configsource.MaskURL(src.URL), err.Error())
-			m.setError(src.Name, err.Error())
-			m.setFromCache(src.Name, true)
-			m.setCurrentSource(src.Name)
-			m.rememberResolved(data, svc)
-			return data, nil
+		// fetch failed or fetched invalid config: fall back to last cached snapshot
+		if data, _, cacheErr := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL); cacheErr == nil {
+			if valErr := validateResolvedConfig(data, svc); valErr == nil {
+				log.Warnln("[ConfigSource] fetch %s failed (%s), using cached snapshot", configsource.MaskURL(src.URL), err.Error())
+				m.setError(src.Name, err.Error())
+				m.setFromCache(src.Name, true)
+				m.setCurrentSource(src.Name)
+				m.rememberResolved(data, svc)
+				return data, nil
+			}
 		}
 		// no cache: fall back to local source/default local config
 		log.Warnln("[ConfigSource] fetch %s failed (%s) and no cached snapshot, falling back to local config", configsource.MaskURL(src.URL), err.Error())
@@ -441,8 +553,17 @@ func (m *Manager) ResolveActive() ([]byte, error) {
 		if readErr != nil {
 			return nil, fmt.Errorf("remote source failed (%v) and local fallback failed: %w", err, readErr)
 		}
-		m.setFromCache(src.Name, true)
-		m.setCurrentSource(localSourceName(localSource))
+		if valErr := validateResolvedConfig(data, svc); valErr != nil {
+			m.setError(src.Name, valErr.Error())
+			return nil, fmt.Errorf("remote source failed (%v) and local fallback is invalid: %w", err, valErr)
+		}
+		// The fallback is a real local file, not the remote cache snapshot.
+		m.setFromCache(src.Name, false)
+		fallbackName := localSourceName(localSource)
+		if fallbackName == "" {
+			fallbackName = "local"
+		}
+		m.setCurrentSource(fallbackName)
 		m.rememberResolved(data, svc)
 		return data, nil
 
@@ -473,7 +594,19 @@ func localSourceName(src *config.ConfigSource) string {
 // Reload reloads service.yaml from disk (if present) and resolves the active
 // config source.
 func (m *Manager) Reload() (*config.ServiceConfig, []byte, error) {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+
+	m.mu.RLock()
+	oldService := m.service
+	oldFromFile := m.serviceFromFile
+	m.mu.RUnlock()
+
+	updated := false
 	if data, err := os.ReadFile(m.servicePath); err == nil {
+		if err := config.ValidateServiceConfigYAML(data); err != nil {
+			return nil, nil, fmt.Errorf("decode service config: %w", err)
+		}
 		svc := config.DefaultServiceConfig()
 		if err := yaml.Unmarshal(data, svc); err != nil {
 			return nil, nil, fmt.Errorf("decode service config: %w", err)
@@ -485,11 +618,21 @@ func (m *Manager) Reload() (*config.ServiceConfig, []byte, error) {
 		m.service = svc
 		m.serviceFromFile = true
 		m.mu.Unlock()
+		updated = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
 	}
+
+	m.applyMu.Lock()
 	data, err := m.ResolveActive()
+	m.applyMu.Unlock()
 	if err != nil {
+		if updated {
+			m.mu.Lock()
+			m.service = oldService
+			m.serviceFromFile = oldFromFile
+			m.mu.Unlock()
+		}
 		return nil, nil, err
 	}
 	svc := m.Service()
@@ -499,30 +642,7 @@ func (m *Manager) Reload() (*config.ServiceConfig, []byte, error) {
 
 // UpdateServiceConfig validates, persists and applies service config changes.
 func (m *Manager) UpdateServiceConfig(ctx context.Context, svc *config.ServiceConfig) error {
-	if svc == nil {
-		return errors.New("nil service config")
-	}
-	if err := svc.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
-		return err
-	}
-	if err := config.SaveServiceConfig(m.servicePath, svc); err != nil {
-		return err
-	}
-	clone, err := cloneServiceConfig(svc)
-	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	m.service = clone
-	m.serviceFromFile = true
-	m.mu.Unlock()
-	m.RestartRefresh()
-	if !m.explicit {
-		if err := m.ApplyActive(ctx); err != nil {
-			return fmt.Errorf("service config saved but applying active config failed: %w", err)
-		}
-	}
-	return nil
+	return m.UpdateServiceConfigAndApply(ctx, svc, !m.explicit)
 }
 
 // UpdateServiceOverrides mutates local service config overrides and persists
@@ -531,6 +651,8 @@ func (m *Manager) UpdateServiceOverrides(update func(*config.ServiceConfig)) err
 	if update == nil {
 		return nil
 	}
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.service == nil {
@@ -555,13 +677,19 @@ func (m *Manager) UpdateServiceOverrides(update func(*config.ServiceConfig)) err
 // SetProxyEnabled toggles the runtime proxy state and persists the preference
 // to service.yaml so restarts keep the same state.
 func (m *Manager) SetProxyEnabled(enabled bool) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	wasPaused := executor.ProxyPaused()
+	rollbackRuntime := func() {
+		_ = executor.SetProxyEnabled(!wasPaused)
+	}
 	if err := executor.SetProxyEnabled(enabled); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
-		_ = executor.SetProxyEnabled(!enabled)
+		rollbackRuntime()
 		return errors.New("service config is not initialized")
 	}
 	if m.service.ProxyEnabled == enabled {
@@ -571,13 +699,13 @@ func (m *Manager) SetProxyEnabled(enabled bool) error {
 	clone, err := cloneServiceConfig(m.service)
 	if err != nil {
 		m.mu.Unlock()
-		_ = executor.SetProxyEnabled(!enabled)
+		rollbackRuntime()
 		return err
 	}
 	clone.ProxyEnabled = enabled
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		m.mu.Unlock()
-		_ = executor.SetProxyEnabled(!enabled)
+		rollbackRuntime()
 		return err
 	}
 	m.service = clone
@@ -598,9 +726,20 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 		return errors.New("service config is not initialized")
 	}
 	if m.explicit {
-		data, err := m.ResolveActive()
-		if err != nil {
-			return err
+		var data []byte
+		var err error
+		if len(m.explicitBytes) > 0 {
+			data = append([]byte(nil), m.explicitBytes...)
+		} else if m.explicitPath != "" {
+			data, err = os.ReadFile(m.explicitPath)
+			if err != nil {
+				return err
+			}
+		} else {
+			data, err = m.ResolveActive()
+			if err != nil {
+				return err
+			}
 		}
 		if applier == nil {
 			return errors.New("config applier is not configured")
@@ -609,6 +748,7 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 			return err
 		}
 		m.rememberResolved(data, svc)
+		m.setCurrentSource("local")
 		return nil
 	}
 	src, ok := svc.ActiveSource()
@@ -619,20 +759,25 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 	var err error
 	var commitCache bool
 	var meta configsource.RemoteMeta
+	var fetchFallbackErr error
 	switch src.Type {
 	case config.ConfigSourceLocal:
 		data, err = configsource.ReadLocal(m.homeDir, *src)
 		if err != nil {
+			m.setError(src.Name, err.Error())
 			return err
 		}
 	case config.ConfigSourceRemote:
 		res, fetchErr := configsource.FetchRemote(ctx, m.homeDir, *src)
 		if fetchErr != nil {
-			cached, _, cacheErr := configsource.ReadRemoteCache(m.homeDir, src.Name)
+			cached, _, cacheErr := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL)
 			if cacheErr != nil {
+				m.setError(src.Name, fetchErr.Error())
+				m.setFromCache(src.Name, false)
 				return fetchErr
 			}
 			data = cached
+			fetchFallbackErr = fetchErr
 			m.setError(src.Name, fetchErr.Error())
 			m.setFromCache(src.Name, true)
 		} else {
@@ -643,20 +788,16 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 	default:
 		return fmt.Errorf("unsupported config source type %q", src.Type)
 	}
-	if applier == nil {
-		return errors.New("config applier is not configured")
-	}
-	if err := applier(data, svc); err != nil {
+	if err := m.applyWithRemoteCache(src, svc, applier, data, meta, commitCache); err != nil {
 		m.setError(src.Name, err.Error())
 		return err
 	}
 	m.rememberResolved(data, svc)
-	if commitCache {
-		if err := configsource.WriteRemoteCache(m.homeDir, src.Name, data, meta); err != nil {
-			return err
-		}
+	// A cached fallback is still a failed remote fetch; keep its error and
+	// cache flag visible to health diagnostics until a fetch succeeds.
+	if fetchFallbackErr == nil {
+		m.clearError(src.Name)
 	}
-	m.clearError(src.Name)
 	m.setCurrentSource(src.Name)
 	if src.Type == config.ConfigSourceLocal {
 		_ = configsource.WriteSourceState(m.homeDir, src.Name, data)
@@ -699,7 +840,9 @@ func (m *Manager) RefreshSource(ctx context.Context, name string) error {
 		}
 		_ = configsource.WriteSourceState(m.homeDir, name, data)
 		m.clearError(name)
-		m.setCurrentSource(name)
+		if isActive {
+			m.setCurrentSource(name)
+		}
 		return nil
 	case config.ConfigSourceRemote:
 		res, err := configsource.FetchRemote(ctx, m.homeDir, *src)
@@ -708,20 +851,18 @@ func (m *Manager) RefreshSource(ctx context.Context, name string) error {
 			return err
 		}
 		if isActive {
-			if applier == nil {
-				return errors.New("config applier is not configured")
-			}
-			if err := applier(res.Data, svc); err != nil {
+			if err := m.applyWithRemoteCache(src, svc, applier, res.Data, res.Meta, true); err != nil {
 				m.setError(name, err.Error())
 				return err
 			}
 			m.rememberResolved(res.Data, svc)
-		}
-		if err := configsource.WriteRemoteCache(m.homeDir, name, res.Data, res.Meta); err != nil {
-			return err
+		} else {
+			if err := configsource.WriteRemoteCache(m.homeDir, name, res.Data, res.Meta); err != nil {
+				m.setError(name, err.Error())
+				return err
+			}
 		}
 		m.clearError(name)
-		m.setFromCache(name, false)
 		if isActive {
 			m.setCurrentSource(name)
 		}
@@ -734,7 +875,11 @@ func (m *Manager) RefreshSource(ctx context.Context, name string) error {
 
 // ActivateSource switches the active config source and applies it.
 func (m *Manager) ActivateSource(ctx context.Context, name string) error {
-	m.backupBeforeActivate(name)
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	if err := m.backupBeforeActivate(name); err != nil {
+		return err
+	}
 	m.applyMu.Lock()
 	err := m.activateSource(ctx, name)
 	m.applyMu.Unlock()
@@ -761,21 +906,27 @@ func (m *Manager) activateSource(ctx context.Context, name string) error {
 	var err error
 	commitCache := false
 	var meta configsource.RemoteMeta
+	var fetchFallbackErr error
 	switch src.Type {
 	case config.ConfigSourceLocal:
 		data, err = configsource.ReadLocal(m.homeDir, *src)
 		if err != nil {
+			m.setError(name, err.Error())
 			return err
 		}
 	case config.ConfigSourceRemote:
 		res, fetchErr := configsource.FetchRemote(ctx, m.homeDir, *src)
 		if fetchErr != nil {
-			cached, _, cacheErr := configsource.ReadRemoteCache(m.homeDir, src.Name)
+			cached, _, cacheErr := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL)
 			if cacheErr != nil {
+				m.setError(name, fetchErr.Error())
+				m.setFromCache(name, false)
 				return fetchErr
 			}
 			data = cached
+			fetchFallbackErr = fetchErr
 			m.setError(name, fetchErr.Error())
+			m.setFromCache(name, true)
 		} else {
 			data = res.Data
 			meta = res.Meta
@@ -787,25 +938,25 @@ func (m *Manager) activateSource(ctx context.Context, name string) error {
 	if applier == nil {
 		return errors.New("config applier is not configured")
 	}
-	if err := applier(data, svc); err != nil {
-		m.setError(name, err.Error())
-		return err
-	}
-	m.rememberResolved(data, svc)
-	if commitCache {
-		if err := configsource.WriteRemoteCache(m.homeDir, name, data, meta); err != nil {
-			return err
-		}
-	}
 
 	clone, err := cloneServiceConfig(svc)
 	if err != nil {
 		return err
 	}
 	clone.ActiveConfigSource = name
+	// Persist the new active source before touching runtime; if applying fails,
+	// restore the previous service.yaml so disk and runtime stay consistent.
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		return err
 	}
+	if err := m.applyWithRemoteCache(src, clone, applier, data, meta, commitCache); err != nil {
+		m.setError(name, err.Error())
+		if saveErr := config.SaveServiceConfig(m.servicePath, svc); saveErr != nil {
+			log.Warnln("[ConfigSource] restore service config after failed activation failed: %s", saveErr.Error())
+		}
+		return err
+	}
+	m.rememberResolved(data, clone)
 	m.mu.Lock()
 	m.service = clone
 	m.serviceFromFile = true
@@ -813,13 +964,17 @@ func (m *Manager) activateSource(ctx context.Context, name string) error {
 	if src.Type == config.ConfigSourceLocal {
 		_ = configsource.WriteSourceState(m.homeDir, name, data)
 	}
-	m.clearError(name)
+	if fetchFallbackErr == nil {
+		m.clearError(name)
+	}
 	m.setCurrentSource(name)
 	return nil
 }
 
 // UpdateSource creates or replaces a config source definition.
 func (m *Manager) UpdateSource(src config.ConfigSource) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -831,34 +986,55 @@ func (m *Manager) UpdateSource(src config.ConfigSource) error {
 		return err
 	}
 	replaced := false
+	definitionChanged := false
 	for i := range clone.ConfigSources {
 		if clone.ConfigSources[i].Name == src.Name {
+			previous := clone.ConfigSources[i]
 			clone.ConfigSources[i] = src
 			replaced = true
+			definitionChanged = previous.Type != src.Type || previous.URL != src.URL || previous.Path != src.Path ||
+				previous.Proxy != src.Proxy || !reflect.DeepEqual(previous.Header, src.Header)
 			break
 		}
 	}
 	if !replaced {
 		clone.ConfigSources = append(clone.ConfigSources, src)
+		definitionChanged = true
 	}
 	if err := clone.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	m.backupServiceFile("before-source-update", src.Name)
+	if err := m.backupServiceFile("before-source-update", src.Name); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		m.mu.Unlock()
 		return err
 	}
 	m.service = clone
 	m.serviceFromFile = true
+	delete(m.lastErrors, src.Name)
+	delete(m.errorHistory, src.Name)
+	delete(m.lastSuccess, src.Name)
+	if definitionChanged {
+		delete(m.lastFromCache, src.Name)
+	}
 	m.mu.Unlock()
+	if definitionChanged {
+		if err := configsource.DeleteRemoteCache(m.homeDir, src.Name); err != nil {
+			log.Warnln("[ConfigSource] clear cache for changed source %q failed: %s", src.Name, err.Error())
+		}
+	}
 	m.RestartRefresh()
 	return nil
 }
 
 // DeleteSource removes a non-active config source.
 func (m *Manager) DeleteSource(name string) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -889,6 +1065,10 @@ func (m *Manager) DeleteSource(name string) error {
 		m.mu.Unlock()
 		return err
 	}
+	if err := m.backupServiceFile("before-source-delete", name); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		m.mu.Unlock()
 		return err
@@ -898,8 +1078,13 @@ func (m *Manager) DeleteSource(name string) error {
 	delete(m.errorHistory, name)
 	delete(m.lastSuccess, name)
 	delete(m.lastFromCache, name)
+	if m.currentSource == name {
+		m.currentSource = clone.ActiveConfigSource
+	}
 	m.mu.Unlock()
-	_ = configsource.DeleteRemoteCache(m.homeDir, name)
+	if err := configsource.DeleteRemoteCache(m.homeDir, name); err != nil {
+		log.Warnln("[ConfigSource] delete cache for source %q failed: %s", name, err.Error())
+	}
 	m.RestartRefresh()
 	return nil
 }
@@ -959,7 +1144,9 @@ func (m *Manager) SourcesStatus() []SourceStatus {
 			t := successAt
 			status.LastSuccessAt = &t
 		}
-		if meta, ok := configsource.ReadRemoteMeta(m.homeDir, src.Name); ok {
+		if meta, ok := configsource.ReadRemoteMeta(m.homeDir, src.Name); ok &&
+			(src.Type != config.ConfigSourceRemote || configsource.CacheMatchesURL(meta, src.URL)) &&
+			(src.Type != config.ConfigSourceLocal || configsource.CacheMatchesLocal(meta)) {
 			updated := meta.UpdatedAt
 			checked := meta.CheckedAt
 			status.UpdatedAt = &updated
@@ -996,7 +1183,9 @@ func (m *Manager) StartAutoRefresh() {
 
 // RestartRefresh stops the current refresh loop and starts a new one if needed.
 func (m *Manager) RestartRefresh() {
-	m.stopRefresh()
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	m.stopRefreshLocked()
 	if m.explicit {
 		return
 	}
@@ -1042,6 +1231,12 @@ func (m *Manager) RestartRefresh() {
 }
 
 func (m *Manager) stopRefresh() {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	m.stopRefreshLocked()
+}
+
+func (m *Manager) stopRefreshLocked() {
 	m.mu.Lock()
 	cancel := m.refreshCancel
 	m.refreshCancel = nil

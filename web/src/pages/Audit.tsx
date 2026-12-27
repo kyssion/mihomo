@@ -18,10 +18,11 @@ const CATEGORY_OPTIONS = [
   { value: 'service', label: '服务配置' },
   { value: 'config', label: '运行配置' },
   { value: 'config-source', label: '配置源' },
-  { value: 'proxy', label: '代理开关' },
+  { value: 'proxy', label: '代理操作' },
   { value: 'rule', label: '规则' },
   { value: 'provider', label: '订阅 Provider' },
   { value: 'backup', label: '配置备份' },
+  { value: 'storage', label: '持久化存储' },
   { value: 'maintenance', label: '维护操作' },
   { value: 'security', label: '安全' },
 ];
@@ -38,6 +39,7 @@ const CATEGORY_TONES: Record<string, 'accent' | 'info' | 'success' | 'warning' |
   rule: 'accent',
   provider: 'info',
   backup: 'warning',
+  storage: 'info',
   maintenance: 'danger',
   security: 'danger',
 };

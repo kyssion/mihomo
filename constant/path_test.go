@@ -57,3 +57,38 @@ func TestPath(t *testing.T) {
 	assert.False(t, (&path{}).IsSafePath("./mykey/../../key1.key"))
 
 }
+
+func TestIsSafePathRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "secret.yaml")
+	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "link.yaml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	p := &path{homeDir: home}
+	if p.IsSafePath(link) {
+		t.Fatal("symlink to outside file must not be safe")
+	}
+	if p.IsSafePath(filepath.Join(link, "child")) {
+		t.Fatal("path through symlink to outside must not be safe")
+	}
+	// A symlinked home directory itself remains safe for files inside it.
+	homeLink := filepath.Join(base, "home-link")
+	if err := os.Symlink(home, homeLink); err != nil {
+		t.Fatal(err)
+	}
+	if !(&path{homeDir: homeLink}).IsSafePath(filepath.Join(homeLink, "inside.yaml")) {
+		t.Fatal("path inside symlinked home directory should be safe")
+	}
+}

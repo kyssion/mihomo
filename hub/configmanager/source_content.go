@@ -89,7 +89,7 @@ func (m *Manager) ReadSourceContent(name string) (*SourceContent, error) {
 		}
 		return info, nil
 	case config.ConfigSourceRemote:
-		data, meta, err := configsource.ReadRemoteCache(m.homeDir, src.Name)
+		data, meta, err := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL)
 		if err != nil {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, 
 	}
 	if readErr == nil && len(oldData) > 0 {
 		if _, err := m.addBackup(BackupKindConfigSource, filepath.Base(resolved), name, "before-edit", oldData); err != nil {
-			log.Warnln("[Backup] snapshot config source %q before edit failed: %s", name, err.Error())
+			return nil, false, fmt.Errorf("snapshot config source %q before edit: %w", name, err)
 		}
 	}
 	if err := configsource.WriteLocal(m.homeDir, *src, data); err != nil {
@@ -159,10 +159,21 @@ func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, 
 	isActive := svc != nil && svc.ActiveConfigSource == name
 	if apply && isActive && !m.explicit {
 		if err := m.RefreshSource(ctx, name); err != nil {
+			var rollbackErr error
 			if readErr == nil {
-				_ = configsource.WriteLocal(m.homeDir, *src, oldData)
+				if len(oldData) > 0 {
+					rollbackErr = configsource.WriteLocal(m.homeDir, *src, oldData)
+				} else {
+					rollbackErr = os.WriteFile(resolved, oldData, 0o600)
+				}
 			} else {
-				_ = os.Remove(resolved)
+				rollbackErr = os.Remove(resolved)
+				if errors.Is(rollbackErr, os.ErrNotExist) {
+					rollbackErr = nil
+				}
+			}
+			if rollbackErr != nil {
+				return nil, false, fmt.Errorf("%w (rollback failed: %v)", err, rollbackErr)
 			}
 			return nil, false, err
 		}
@@ -233,7 +244,7 @@ func (m *Manager) TestSource(ctx context.Context, src config.ConfigSource) (*Sou
 		// Use a synthetic name so testing never reads or writes the cache of
 		// the real source being edited.
 		testSrc := src
-		testSrc.Name = "__connection_test__"
+		testSrc.Name = fmt.Sprintf("__connection_test_%d__", time.Now().UnixNano())
 		res, err := configsource.FetchRemote(ctx, m.homeDir, testSrc)
 		if err != nil {
 			return nil, err
@@ -269,12 +280,11 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 	if newName == "" {
 		return errors.New("new config source name is required")
 	}
-	if strings.ContainsAny(newName, "/\\") {
+	if strings.ContainsAny(newName, "/\\") || newName == "." || newName == ".." {
 		return errors.New("config source name must not contain path separators")
 	}
-	if oldName == newName {
-		return nil
-	}
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -287,7 +297,7 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 	}
 	idx := -1
 	for i := range clone.ConfigSources {
-		if clone.ConfigSources[i].Name == newName {
+		if clone.ConfigSources[i].Name == newName && oldName != newName {
 			m.mu.Unlock()
 			return fmt.Errorf("config source %q already exists", newName)
 		}
@@ -299,6 +309,10 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("config source %q not found", oldName)
 	}
+	if oldName == newName {
+		m.mu.Unlock()
+		return nil
+	}
 	clone.ConfigSources[idx].Name = newName
 	if clone.ActiveConfigSource == oldName {
 		clone.ActiveConfigSource = newName
@@ -307,8 +321,18 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 		m.mu.Unlock()
 		return err
 	}
-	m.backupServiceFile("before-source-rename", oldName)
+	if err := m.backupServiceFile("before-source-rename", oldName); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := configsource.RenameCache(m.homeDir, oldName, newName); err != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("migrate config source cache: %w", err)
+	}
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
+		if rollbackErr := configsource.RenameCache(m.homeDir, newName, oldName); rollbackErr != nil {
+			log.Warnln("[ConfigSource] rollback cache rename %q -> %q failed: %s", newName, oldName, rollbackErr.Error())
+		}
 		m.mu.Unlock()
 		return err
 	}
@@ -320,9 +344,6 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 	}
 	m.moveSourceRuntimeStateLocked(oldName, newName)
 	m.mu.Unlock()
-	if err := configsource.RenameCache(m.homeDir, oldName, newName); err != nil {
-		log.Warnln("[ConfigSource] rename cache %q -> %q failed: %s", oldName, newName, err.Error())
-	}
 	if wasActive {
 		m.RestartRefresh()
 	}

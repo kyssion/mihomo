@@ -419,25 +419,29 @@ func (m *Manager) DiffConfig(ctx context.Context, req DiffRequest) (*ConfigDiff,
 			candidate.Path = config.ResolveSourcePath(m.homeDir, src.Path)
 			candidate.SHA256 = configsource.ContentSHA256(data)
 		case config.ConfigSourceRemote:
-			data, meta, cacheErr := configsource.ReadRemoteCache(m.homeDir, src.Name)
-			if cacheErr == nil {
-				candidate.FromCache = true
-				if !meta.UpdatedAt.IsZero() {
-					updated := meta.UpdatedAt
-					candidate.UpdatedAt = &updated
-				}
-				candidate.SHA256 = meta.SHA256
-			} else {
-				res, fetchErr := configsource.FetchRemote(ctx, m.homeDir, *src)
-				if fetchErr != nil {
-					return nil, fmt.Errorf("source has no cached snapshot (%v) and fetch failed: %w", cacheErr, fetchErr)
-				}
+			// Prefer fetching fresh content so switching/reloading a remote source
+			// previews the configuration that will actually be applied. Fall back
+			// to the last cached snapshot when the fetch fails.
+			res, fetchErr := configsource.FetchRemote(ctx, m.homeDir, *src)
+			if fetchErr == nil {
 				data = res.Data
 				if !res.Meta.UpdatedAt.IsZero() {
 					updated := res.Meta.UpdatedAt
 					candidate.UpdatedAt = &updated
 				}
 				candidate.SHA256 = res.Meta.SHA256
+			} else {
+				cached, meta, cacheErr := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL)
+				if cacheErr != nil {
+					return nil, fmt.Errorf("source has no cached snapshot (%v) and fetch failed: %w", cacheErr, fetchErr)
+				}
+				data = cached
+				candidate.FromCache = true
+				if !meta.UpdatedAt.IsZero() {
+					updated := meta.UpdatedAt
+					candidate.UpdatedAt = &updated
+				}
+				candidate.SHA256 = meta.SHA256
 			}
 			if candidate.SHA256 == "" {
 				candidate.SHA256 = configsource.ContentSHA256(data)

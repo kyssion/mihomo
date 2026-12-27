@@ -32,3 +32,30 @@ func TestTextRedactsSecrets(t *testing.T) {
 		t.Fatalf("plain text changed: %s", Text(plain))
 	}
 }
+
+func TestTextRedactsQuotedAndJSONSecrets(t *testing.T) {
+	input := `secret="quoted secret" password: 'single secret' {"token":"json-token","api_key":"json-key"} Authorization: Basic dXNlcjpwYXNz`
+	got := Text(input)
+	for _, secret := range []string{"quoted secret", "single secret", "json-token", "json-key", "dXNlcjpwYXNz"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("text still contains %q: %s", secret, got)
+		}
+	}
+}
+
+func TestURLFallbackMasksMalformedURLUserinfo(t *testing.T) {
+	got := URL("https://alice:pass@example.com/%zz?token=abc#frag")
+	if strings.Contains(got, "alice") || strings.Contains(got, "pass") || strings.Contains(got, "abc") || strings.Contains(got, "frag") {
+		t.Fatalf("malformed url not redacted: %s", got)
+	}
+}
+
+func TestTextRedactsUppercaseAndProxySchemeURLs(t *testing.T) {
+	input := `HTTPS://alice:secret@example.com/sub?api_key=topsecret VLESS://bob:pass@example.net:443?security=reality&pbk=pubkey#frag https://example.com/api/v1/0123456789abcdef0123456789abcdef/sub`
+	got := Text(input)
+	for _, secret := range []string{"alice", "secret@", "topsecret", "bob", "pass@", "pubkey", "0123456789abcdef0123456789abcdef"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("text still contains %q: %s", secret, got)
+		}
+	}
+}

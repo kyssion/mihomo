@@ -38,10 +38,16 @@ export function CurrentSelectionBar() {
 
   const data = poll.data;
 
-  const activeSource = useMemo(() => {
-    if (!data?.source) return null;
+  const { activeSource, fallbackFrom } = useMemo(() => {
+    if (!data?.source) return { activeSource: null, fallbackFrom: null };
     const list = data.source.sources ?? [];
-    return list.find((src) => src.name === data.source.active) ?? list.find((src) => src.active) ?? null;
+    const configured = list.find((src) => src.name === data.source.active) ?? list.find((src) => src.active) ?? null;
+    const running = list.find((src) => src.name === data.source.current) ?? configured;
+    const fallback =
+      !data.source.explicit && configured && running && configured.name !== running.name
+        ? configured
+        : null;
+    return { activeSource: running, fallbackFrom: fallback };
   }, [data]);
 
   const selections = useMemo(() => {
@@ -105,6 +111,9 @@ export function CurrentSelectionBar() {
             <span className="selection-label">当前配置源</span>
             {sourceBadge}
             {activeSource?.fromCache && <Badge tone="warning">使用缓存</Badge>}
+          {fallbackFrom && (
+            <Badge tone="warning" className="fallback-badge">回退运行（已启用 {fallbackFrom.name}）</Badge>
+          )}
           </div>
           <div className="selection-source-main">
             <strong title={sourceName}>{sourceName}</strong>

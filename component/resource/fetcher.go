@@ -2,6 +2,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/slowdown"
 	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/hub/redact"
 	"github.com/metacubex/mihomo/log"
 
 	"github.com/metacubex/fswatch"
@@ -63,10 +65,22 @@ func (f *Fetcher[V]) Status() FetcherStatus {
 	return status
 }
 
+func sanitizeProviderError(err error) error {
+	if err == nil {
+		return nil
+	}
+	message := redact.Text(err.Error())
+	if message == err.Error() {
+		return err
+	}
+	return errors.New(message)
+}
+
 func (f *Fetcher[V]) setStatusError(err error) {
 	if err == nil {
 		return
 	}
+	err = sanitizeProviderError(err)
 	now := time.Now()
 	f.statusMutex.Lock()
 	f.lastError = err.Error()
@@ -171,9 +185,13 @@ func (f *Fetcher[V]) Initial() (V, error) {
 }
 
 func (f *Fetcher[V]) Update() (V, bool, error) {
-	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
+	f.loadBufMutex.Lock()
+	currentHash := f.hash
+	f.loadBufMutex.Unlock()
+	buf, hash, err := f.vehicle.Read(f.ctx, currentHash)
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
+		err = sanitizeProviderError(err)
 		f.setStatusError(err)
 		return lo.Empty[V](), false, err
 	}
@@ -205,6 +223,7 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 	contents, err := f.parser(buf)
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
+		err = sanitizeProviderError(err)
 		f.setStatusError(err)
 		return lo.Empty[V](), false, err
 	}
@@ -212,6 +231,7 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 
 	if updateFile {
 		if err = f.vehicle.Write(buf); err != nil {
+			err = sanitizeProviderError(err)
 			f.setStatusError(err)
 			return lo.Empty[V](), false, err
 		}
@@ -235,7 +255,7 @@ func (f *Fetcher[V]) Close() error {
 }
 
 func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
-	initialInterval := f.interval - time.Since(f.updatedAt)
+	initialInterval := f.interval - time.Since(f.UpdatedAt())
 	if initialInterval > f.interval {
 		initialInterval = f.interval
 	}

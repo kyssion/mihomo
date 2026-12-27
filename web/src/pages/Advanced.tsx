@@ -473,6 +473,10 @@ export function AdvancedPage() {
   }, []);
 
   const patchService = async (key: string, payload: Record<string, unknown>, successMessage: string) => {
+    if (!serviceInfo) {
+      toast('高级配置尚未加载完成，请稍后重试', 'error');
+      return;
+    }
     setBusy(key);
     try {
       const result = await api.patch<{ status: string; applied: boolean }>('/service', {
@@ -480,7 +484,7 @@ export function AdvancedPage() {
         apply: applyAfterSave,
       });
       toast(applyAfterSave ? `${successMessage}并已应用` : `${successMessage}（尚未应用）`, 'success');
-      await loadService(true);
+      await loadService(false);
       if (result?.applied) await refreshConfig();
     } catch (err) {
       toast((err as Error).message || '保存失败', 'error');
@@ -490,6 +494,10 @@ export function AdvancedPage() {
   };
 
   const resetOverride = async (key: string, resetKeys: string[], label: string) => {
+    if (!serviceInfo) {
+      toast('高级配置尚未加载完成，请稍后重试', 'error');
+      return;
+    }
     setBusy(key);
     try {
       await api.patch('/service', { reset: resetKeys, apply: true });
@@ -539,7 +547,8 @@ export function AdvancedPage() {
       const cfg = sniffer.protocols[proto];
       if (!cfg?.enabled) continue;
       sniffing.push(proto);
-      sniff[proto] = { ports: splitTokens(cfg.ports) };
+      const original = Object.entries(snifferBase.sniff ?? {}).find(([key]) => key.toUpperCase() === proto)?.[1];
+      sniff[proto] = { ...(original ?? {}), ports: splitTokens(cfg.ports) };
     }
     if (sniffing.length === 0) {
       toast('至少启用一种嗅探协议（TLS / HTTP / QUIC）', 'error');
@@ -827,7 +836,7 @@ export function AdvancedPage() {
     general: GENERAL_RESET_KEYS.some((key) =>
       hasValue((service as unknown as Record<string, unknown> | undefined)?.[key]),
     ),
-    sniffer: hasValue(service?.sniffer),
+    sniffer: hasValue(service?.sniffer) || hasValue(service?.['sniffer-enabled']),
     hosts: hasValue(service?.hosts),
     listeners: hasValue(service?.listeners),
     tunnels: hasValue(service?.tunnels),

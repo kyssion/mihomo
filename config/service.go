@@ -3,10 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/metacubex/mihomo/log"
 	RW "github.com/metacubex/mihomo/rules/wrapper"
 	T "github.com/metacubex/mihomo/tunnel"
+	yamlv3 "go.yaml.in/yaml/v3"
 )
 
 const (
@@ -145,12 +148,35 @@ func DefaultServiceConfig() *ServiceConfig {
 	}
 }
 
+// ValidateServiceConfigYAML rejects empty documents and non-mapping roots so a
+// blank/comment-only service backup cannot silently restore defaults.
+func ValidateServiceConfigYAML(buf []byte) error {
+	if len(bytesTrimSpace(buf)) == 0 {
+		return errors.New("service config is empty")
+	}
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal(buf, &doc); err != nil {
+		return err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yamlv3.MappingNode {
+		return errors.New("service config must be a YAML mapping")
+	}
+	return nil
+}
+
+func bytesTrimSpace(buf []byte) []byte {
+	return []byte(strings.TrimSpace(string(buf)))
+}
+
 // LoadServiceConfig loads service.yaml. It returns os.ErrNotExist wrapped in
 // the usual way when the file does not exist.
 func LoadServiceConfig(path string) (*ServiceConfig, error) {
 	buf, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if err := ValidateServiceConfigYAML(buf); err != nil {
+		return nil, fmt.Errorf("decode service config: %w", err)
 	}
 	svc := DefaultServiceConfig()
 	if err := yaml.Unmarshal(buf, svc); err != nil {
@@ -491,8 +517,12 @@ func (svc *ServiceConfig) ApplyToRaw(raw *RawConfig) {
 	if !svc.followsSource("ipv6") && svc.IPv6 != nil {
 		raw.IPv6 = *svc.IPv6
 	}
+	sourceSnifferEnabled := raw.Sniffer.Enable
 	if !svc.followsSource("sniffer") && svc.Sniffer != nil {
 		raw.Sniffer = *svc.Sniffer
+		if svc.followsSource("sniffer-enabled") {
+			raw.Sniffer.Enable = sourceSnifferEnabled
+		}
 	}
 	if !svc.followsSource("sniffer-enabled") && svc.SnifferEnabled != nil {
 		raw.Sniffer.Enable = *svc.SnifferEnabled
@@ -728,10 +758,34 @@ func (svc *ServiceConfig) ActiveSource() (*ConfigSource, bool) {
 	return svc.FindSource(svc.ActiveConfigSource)
 }
 
+func validateControlListenAddress(field, address string) error {
+	if address == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("%s: invalid listen address %q: %w", field, address, err)
+	}
+	if strings.ContainsAny(host, " \t\r\n") || port == "" {
+		return fmt.Errorf("%s: invalid listen address %q", field, address)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return fmt.Errorf("%s: invalid port in listen address %q", field, address)
+	}
+	return nil
+}
+
 // NormalizeAndValidate validates service config and fills defaults.
 func (svc *ServiceConfig) NormalizeAndValidate(homeDir, defaultLocalPath string) error {
 	if svc == nil {
 		return errors.New("nil service config")
+	}
+	if err := validateControlListenAddress("external-controller", svc.ExternalController); err != nil {
+		return err
+	}
+	if err := validateControlListenAddress("external-controller-tls", svc.ExternalControllerTLS); err != nil {
+		return err
 	}
 	if len(svc.FollowSource) > 0 {
 		seenFollow := make(map[string]struct{}, len(svc.FollowSource))
@@ -773,6 +827,9 @@ func (svc *ServiceConfig) NormalizeAndValidate(homeDir, defaultLocalPath string)
 		src.Type = strings.ToLower(strings.TrimSpace(src.Type))
 		if src.Name == "" {
 			return fmt.Errorf("config-sources[%d]: missing name", i)
+		}
+		if strings.ContainsAny(src.Name, "/\\") || src.Name == "." || src.Name == ".." {
+			return fmt.Errorf("config-sources[%d]: invalid name %q", i, src.Name)
 		}
 		if _, dup := seen[src.Name]; dup {
 			return fmt.Errorf("config-sources[%d]: duplicate name %q", i, src.Name)

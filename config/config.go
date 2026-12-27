@@ -42,6 +42,7 @@ import (
 	RW "github.com/metacubex/mihomo/rules/wrapper"
 	T "github.com/metacubex/mihomo/tunnel"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"golang.org/x/exp/slices"
 )
 
@@ -624,6 +625,13 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
 		return nil, fmt.Errorf("decrypt config error: %w", err)
 	}
 
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal(buf, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yamlv3.MappingNode {
+		return nil, errors.New("configuration is empty or not a YAML mapping")
+	}
 	if err := yaml.Unmarshal(buf, rawCfg); err != nil {
 		return nil, err
 	}
@@ -1474,9 +1482,10 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
 	dnsCfg.DirectFollowPolicy = cfg.DirectNameServerFollowPolicy
 
 	if len(cfg.DefaultNameserver) == 0 {
-		return nil, errors.New("default nameserver should have at least one nameserver")
-	}
-	if dnsCfg.DefaultNameserver, err = parseNameServer(cfg.DefaultNameserver, false, cfg.PreferH3); err != nil {
+		if cfg.Enable {
+			return nil, errors.New("default nameserver should have at least one nameserver")
+		}
+	} else if dnsCfg.DefaultNameserver, err = parseNameServer(cfg.DefaultNameserver, false, cfg.PreferH3); err != nil {
 		return nil, err
 	}
 	// check default nameserver is pure ip addr

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bug,
@@ -19,7 +19,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, getSecret } from '../lib/api';
 import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, Field, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
@@ -114,15 +114,20 @@ interface TuicForm {
   bbrProfile: string;
 }
 
-function toNumber(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) ? parsed : 0;
+function parseNumberField(label: string, value: string, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  const trimmed = value.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的整数`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的整数`);
+  }
+  return parsed;
 }
 
-function splitNumbers(value: string): number[] {
-  return splitLines(value)
-    .map((item) => Number.parseInt(item, 10))
-    .filter((item) => Number.isFinite(item) && item >= 0);
+function parseNumberListField(label: string, value: string): number[] {
+  return splitLines(value).map((item, index) => parseNumberField(`${label} 第 ${index + 1} 项`, item));
 }
 
 function normalizeStack(stack: string | undefined): string {
@@ -168,12 +173,13 @@ export function SettingsPage() {
   const [storageListLoading, setStorageListLoading] = useState(true);
   const [storageListError, setStorageListError] = useState<string | null>(null);
   const [storageDeleteTarget, setStorageDeleteTarget] = useState<string | null>(null);
+  const dirtyRef = useRef({ general: false, tun: false, tuic: false });
 
   useEffect(() => {
     if (!config) return;
     const tunCfg = config.tun;
     const tuicCfg: Partial<TuicServerConfig> = config['tuic-server'] ?? {};
-    setGeneral({
+    if (!dirtyRef.current.general) setGeneral({
       mode: config.mode ?? 'rule',
       logLevel: config['log-level'] ?? 'info',
       port: String(config.port ?? 0),
@@ -194,7 +200,7 @@ export function SettingsPage() {
       findProcessMode: config['find-process-mode'] ?? 'strict',
       interfaceName: config['interface-name'] ?? '',
     });
-    setTun({
+    if (!dirtyRef.current.tun) setTun({
       enable: !!tunCfg?.enable,
       stack: normalizeStack(tunCfg?.stack),
       device: tunCfg?.device ?? '',
@@ -243,7 +249,7 @@ export function SettingsPage() {
       sendmsgx: !!tunCfg?.sendmsgx,
       processorsPerChannel: String(tunCfg?.['processors-per-channel'] ?? 0),
     });
-    setTuic({
+    if (!dirtyRef.current.tuic) setTuic({
       enable: !!tuicCfg.enable,
       listen: tuicCfg.listen ?? '',
       token: joinList(tuicCfg.token),
@@ -263,30 +269,33 @@ export function SettingsPage() {
   }, [config]);
 
   const updateGeneral = <K extends keyof GeneralForm>(key: K, value: GeneralForm[K]) => {
+    dirtyRef.current.general = true;
     setGeneral((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
   const updateTun = <K extends keyof TunForm>(key: K, value: TunForm[K]) => {
+    dirtyRef.current.tun = true;
     setTun((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
   const updateTuic = <K extends keyof TuicForm>(key: K, value: TuicForm[K]) => {
+    dirtyRef.current.tuic = true;
     setTuic((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
   const saveGeneral = async (event: FormEvent) => {
     event.preventDefault();
     if (!general) return;
-    setSavingGeneral(true);
-    await patchConfig(
-      {
+    let payload: Record<string, unknown>;
+    try {
+      payload = {
         mode: general.mode,
         'log-level': general.logLevel,
-        port: toNumber(general.port),
-        'socks-port': toNumber(general.socksPort),
-        'mixed-port': toNumber(general.mixedPort),
-        'redir-port': toNumber(general.redirPort),
-        'tproxy-port': toNumber(general.tproxyPort),
+        port: parseNumberField('HTTP 端口', general.port, 0, 65535),
+        'socks-port': parseNumberField('SOCKS 端口', general.socksPort, 0, 65535),
+        'mixed-port': parseNumberField('Mixed 端口', general.mixedPort, 0, 65535),
+        'redir-port': parseNumberField('Redir 端口', general.redirPort, 0, 65535),
+        'tproxy-port': parseNumberField('TProxy 端口', general.tproxyPort, 0, 65535),
         'ss-config': general.ssConfig.trim(),
         'vmess-config': general.vmessConfig.trim(),
         'allow-lan': general.allowLan,
@@ -299,18 +308,23 @@ export function SettingsPage() {
         'tcp-concurrent': general.tcpConcurrent,
         'find-process-mode': general.findProcessMode,
         'interface-name': general.interfaceName,
-      },
-      '基本设置已保存并应用',
-    );
+      };
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
+    setSavingGeneral(true);
+    const ok = await patchConfig(payload, '基本设置已保存并应用');
+    if (ok) dirtyRef.current.general = false;
     setSavingGeneral(false);
   };
 
   const saveTun = async (event: FormEvent) => {
     event.preventDefault();
     if (!tun) return;
-    setSavingTun(true);
-    await patchConfig(
-      {
+    let payload: Record<string, unknown>;
+    try {
+      payload = {
         tun: {
           enable: tun.enable,
           stack: tun.stack,
@@ -321,12 +335,12 @@ export function SettingsPage() {
           'auto-redirect': tun.autoRedirect,
           'dns-mode': tun.dnsMode,
           'dns-hijack': splitLines(tun.dnsHijack),
-          mtu: toNumber(tun.mtu),
+          mtu: parseNumberField('MTU', tun.mtu, 0, 4294967295),
           gso: tun.gso,
-          'gso-max-size': toNumber(tun.gsoMaxSize),
+          'gso-max-size': parseNumberField('GSO 最大尺寸', tun.gsoMaxSize, 0, 4294967295),
           'endpoint-independent-nat': tun.endpointIndependentNat,
-          'udp-timeout': toNumber(tun.udpTimeout),
-          'icmp-timeout': toNumber(tun.icmpTimeout),
+          'udp-timeout': parseNumberField('UDP 超时', tun.udpTimeout),
+          'icmp-timeout': parseNumberField('ICMP 超时', tun.icmpTimeout),
           'disable-icmp-forwarding': tun.disableIcmpForwarding,
           'congestion-controller': tun.congestionController,
           'route-address': splitLines(tun.routeAddress),
@@ -335,34 +349,39 @@ export function SettingsPage() {
           'route-exclude-address-set': splitLines(tun.routeExcludeAddressSet),
           'include-interface': splitLines(tun.includeInterface),
           'exclude-interface': splitLines(tun.excludeInterface),
-          'include-uid': splitNumbers(tun.includeUid),
+          'include-uid': parseNumberListField('包含 UID', tun.includeUid),
           'include-uid-range': splitLines(tun.includeUidRange),
-          'exclude-uid': splitNumbers(tun.excludeUid),
+          'exclude-uid': parseNumberListField('排除 UID', tun.excludeUid),
           'exclude-uid-range': splitLines(tun.excludeUidRange),
           'include-package': splitLines(tun.includePackage),
           'exclude-package': splitLines(tun.excludePackage),
           'include-mac-address': splitLines(tun.includeMacAddress),
           'exclude-mac-address': splitLines(tun.excludeMacAddress),
           'inet6-address': splitLines(tun.inet6Address),
-          'iproute2-table-index': toNumber(tun.iproute2TableIndex),
-          'iproute2-rule-index': toNumber(tun.iproute2RuleIndex),
-          'auto-redirect-input-mark': toNumber(tun.autoRedirectInputMark),
-          'auto-redirect-output-mark': toNumber(tun.autoRedirectOutputMark),
-          'auto-redirect-iproute2-fallback-rule-index': toNumber(tun.autoRedirectFallbackRuleIndex),
+          'iproute2-table-index': parseNumberField('iproute2 表索引', tun.iproute2TableIndex),
+          'iproute2-rule-index': parseNumberField('iproute2 规则索引', tun.iproute2RuleIndex),
+          'auto-redirect-input-mark': parseNumberField('自动重定向输入标记', tun.autoRedirectInputMark, 0, 4294967295),
+          'auto-redirect-output-mark': parseNumberField('自动重定向输出标记', tun.autoRedirectOutputMark, 0, 4294967295),
+          'auto-redirect-iproute2-fallback-rule-index': parseNumberField('auto-redirect 回退规则索引', tun.autoRedirectFallbackRuleIndex),
           'loopback-address': splitLines(tun.loopbackAddress),
           'inet4-route-address': splitLines(tun.inet4RouteAddress),
           'inet6-route-address': splitLines(tun.inet6RouteAddress),
           'inet4-route-exclude-address': splitLines(tun.inet4RouteExcludeAddress),
           'inet6-route-exclude-address': splitLines(tun.inet6RouteExcludeAddress),
-          'include-android-user': splitNumbers(tun.includeAndroidUser),
-          'file-descriptor': toNumber(tun.fileDescriptor),
+          'include-android-user': parseNumberListField('包含 Android 用户', tun.includeAndroidUser),
+          'file-descriptor': parseNumberField('TUN 文件描述符', tun.fileDescriptor),
           recvmsgx: tun.recvmsgx,
           sendmsgx: tun.sendmsgx,
-          'processors-per-channel': toNumber(tun.processorsPerChannel),
+          'processors-per-channel': parseNumberField('每通道处理器数', tun.processorsPerChannel),
         },
-      },
-      tun.enable ? 'TUN 设置已保存并尝试启用' : 'TUN 设置已保存',
-    );
+      };
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
+    setSavingTun(true);
+    const ok = await patchConfig(payload, tun.enable ? 'TUN 设置已保存并尝试启用' : 'TUN 设置已保存');
+    if (ok) dirtyRef.current.tun = false;
     setSavingTun(false);
   };
 
@@ -370,15 +389,17 @@ export function SettingsPage() {
     event.preventDefault();
     if (!tuic) return;
     const users: Record<string, string> = {};
-    for (const line of splitLines(tuic.users)) {
+    for (const rawLine of tuic.users.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
       const index = line.indexOf(':');
       if (index > 0) {
         users[line.slice(0, index).trim()] = line.slice(index + 1).trim();
       }
     }
-    setSavingTuic(true);
-    await patchConfig(
-      {
+    let payload: Record<string, unknown>;
+    try {
+      payload = {
         'tuic-server': {
           enable: tuic.enable,
           listen: tuic.listen.trim(),
@@ -387,17 +408,46 @@ export function SettingsPage() {
           certificate: tuic.certificate.trim(),
           'private-key': tuic.privateKey.trim(),
           'congestion-controller': tuic.congestionController.trim(),
-          'max-idle-time': toNumber(tuic.maxIdleTime),
-          'authentication-timeout': toNumber(tuic.authenticationTimeout),
+          'max-idle-time': parseNumberField('最大空闲时间', tuic.maxIdleTime),
+          'authentication-timeout': parseNumberField('认证超时', tuic.authenticationTimeout),
           alpn: splitLines(tuic.alpn),
-          'max-udp-relay-packet-size': toNumber(tuic.maxUdpRelayPacketSize),
-          cwnd: toNumber(tuic.cwnd),
+          'max-udp-relay-packet-size': parseNumberField('UDP 中继最大包长', tuic.maxUdpRelayPacketSize),
+          cwnd: parseNumberField('CWND', tuic.cwnd),
           'bbr-profile': tuic.bbrProfile.trim(),
         },
-      },
-      'TUIC 服务端设置已保存',
-    );
+      };
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return;
+    }
+    setSavingTuic(true);
+    const ok = await patchConfig(payload, 'TUIC 服务端设置已保存');
+    if (ok) dirtyRef.current.tuic = false;
     setSavingTuic(false);
+  };
+
+  const resetOverrides = async (
+    key: 'general' | 'tun' | 'tuic',
+    resetKeys: string[],
+    label: string,
+  ) => {
+    if (!serviceInfo) {
+      toast('服务配置尚未加载，请稍后重试', 'error');
+      return;
+    }
+    setBusy(`reset-${key}`);
+    try {
+      await api.patch('/service', { reset: resetKeys, apply: true });
+      dirtyRef.current[key] = false;
+      const next = await api.get<ServiceResponse>('/service');
+      setServiceInfo(next);
+      await refreshConfig();
+      toast(`${label}已恢复为跟随当前配置源`, 'success');
+    } catch (err) {
+      toast((err as Error).message || `${label}恢复失败`, 'error');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const doJob = async (key: string, message: string, job: () => Promise<unknown>) => {
@@ -420,7 +470,7 @@ export function SettingsPage() {
     setReloadDiffError('');
     setReloadError('');
     const activeName = serviceInfo?.active;
-    if (!activeName) return;
+    if (!activeName || serviceInfo?.explicit) return;
     setReloadDiffLoading(true);
     try {
       const diff = await api.post<ConfigDiff>('/configs/diff', { source: activeName });
@@ -584,6 +634,32 @@ export function SettingsPage() {
     }
   };
 
+  const openDebugEndpoint = async (path: string) => {
+    const target = window.open('about:blank', '_blank');
+    if (target) target.opener = null;
+    const headers = new Headers();
+    const secret = getSecret();
+    if (secret) headers.set('Authorization', `Bearer ${secret}`);
+    try {
+      const res = await fetch(path, { headers });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || `${res.status} ${res.statusText}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      if (target) {
+        target.location.href = url;
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      target?.close();
+      toast((err as Error).message || '打开调试接口失败', 'error');
+    }
+  };
+
   const deleteStorage = async () => {
     const key = storageDeleteTarget;
     if (!key) return;
@@ -627,11 +703,17 @@ export function SettingsPage() {
     }
   }, [storageValue]);
 
-  const activeSource = serviceInfo?.sources?.find((src) => src.name === serviceInfo.active) ?? null;
+  const configuredSource = serviceInfo?.sources?.find((src) => src.name === serviceInfo.active) ?? null;
+  const currentSource = serviceInfo?.sources?.find((src) => src.name === serviceInfo.current) ?? null;
+  const activeSource = currentSource ?? configuredSource;
+  const sourceFallback =
+    !serviceInfo?.explicit && configuredSource && activeSource && configuredSource.name !== activeSource.name
+      ? configuredSource
+      : null;
   const activeSourceLocation = activeSource?.type === 'remote' ? maskURL(activeSource.url) : activeSource?.path || '';
   const activeSourceLabel = serviceInfo?.explicit
     ? 'CLI 显式配置（-f / -config / stdin）'
-    : activeSource?.name || serviceInfo?.active || serviceInfo?.current || '—';
+    : activeSource?.name || serviceInfo?.current || serviceInfo?.active || '—';
 
   if (configLoading && !config) {
     return (
@@ -665,11 +747,45 @@ export function SettingsPage() {
             <Badge tone="success">本地持久化</Badge>
             <button
               type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={busy !== null || savingGeneral || savingTun || savingTuic}
+              onClick={() =>
+                void resetOverrides(
+                  'general',
+                  [
+                    'mode',
+                    'log-level',
+                    'ipv6',
+                    'sniffer-enabled',
+                    'tcp-concurrent',
+                    'find-process-mode',
+                    'interface-name',
+                    'port',
+                    'socks-port',
+                    'redir-port',
+                    'tproxy-port',
+                    'mixed-port',
+                    'ss-config',
+                    'vmess-config',
+                    'allow-lan',
+                    'bind-address',
+                    'skip-auth-prefixes',
+                    'lan-allowed-ips',
+                    'lan-disallowed-ips',
+                  ],
+                  '基本设置',
+                )
+              }
+            >
+              {busy === 'reset-general' ? <Spinner size={14} /> : <RotateCcw size={14} />} 恢复跟随配置源
+            </button>
+            <button
+              type="button"
               className="btn btn-secondary btn-sm"
               disabled={busy !== null || savingGeneral || savingTun || savingTuic}
               onClick={() => setConfirmRestore(true)}
             >
-              <RotateCcw size={14} /> 一键还原
+              <RefreshCw size={14} /> 重载配置源
             </button>
           </div>
         }
@@ -843,7 +959,19 @@ export function SettingsPage() {
           </span>
         }
         subtitle="虚拟网卡透明代理，启用通常需要管理员 / root 权限"
-        actions={<Badge tone={tun.enable ? 'success' : 'neutral'}>{tun.enable ? '已启用' : '未启用'}</Badge>}
+        actions={
+          <div className="card-actions">
+            <Badge tone={tun.enable ? 'success' : 'neutral'}>{tun.enable ? '已启用' : '未启用'}</Badge>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={busy !== null || savingTun}
+              onClick={() => void resetOverrides('tun', ['tun'], 'TUN 设置')}
+            >
+              {busy === 'reset-tun' ? <Spinner size={14} /> : <RotateCcw size={14} />} 恢复跟随配置源
+            </button>
+          </div>
+        }
       >
         <form className="settings-form" onSubmit={saveTun}>
           <div className="form-section">
@@ -1229,6 +1357,14 @@ export function SettingsPage() {
         actions={
           <div className="card-actions">
             <Badge tone={tuic.enable ? 'success' : 'neutral'}>{tuic.enable ? '已启用' : '未启用'}</Badge>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={busy !== null || savingTuic}
+              onClick={() => void resetOverrides('tuic', ['tuic-server'], 'TUIC 设置')}
+            >
+              {busy === 'reset-tuic' ? <Spinner size={14} /> : <RotateCcw size={14} />} 恢复跟随配置源
+            </button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowTuic((v) => !v)}>
               {showTuic ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               {showTuic ? '收起' : '展开配置'}
@@ -1531,6 +1667,9 @@ export function SettingsPage() {
             <div className="config-location-item">
               <span>当前配置源</span>
               <strong>{activeSourceLabel}</strong>
+              {sourceFallback && (
+                <Badge tone="warning">当前回退运行（已启用 {sourceFallback.name}）</Badge>
+              )}
               {activeSourceLocation && (
                 <span className="mono config-location-target" title={activeSourceLocation}>
                   {activeSourceLocation}
@@ -1749,18 +1888,18 @@ export function SettingsPage() {
                 </button>
               </div>
               <div className="debug-links">
-                <a className="chip-btn" href="/debug/pprof/" target="_blank" rel="noreferrer">
+                <button type="button" className="chip-btn" onClick={() => void openDebugEndpoint('/debug/pprof/')}>
                   pprof 首页
-                </a>
-                <a className="chip-btn" href="/debug/pprof/goroutine?debug=2" target="_blank" rel="noreferrer">
+                </button>
+                <button type="button" className="chip-btn" onClick={() => void openDebugEndpoint('/debug/pprof/goroutine?debug=2')}>
                   Goroutine 堆栈
-                </a>
-                <a className="chip-btn" href="/debug/pprof/heap" target="_blank" rel="noreferrer">
+                </button>
+                <button type="button" className="chip-btn" onClick={() => void openDebugEndpoint('/debug/pprof/heap')}>
                   Heap Profile
-                </a>
-                <a className="chip-btn" href="/debug/pprof/allocs" target="_blank" rel="noreferrer">
+                </button>
+                <button type="button" className="chip-btn" onClick={() => void openDebugEndpoint('/debug/pprof/allocs')}>
                   Allocs Profile
-                </a>
+                </button>
               </div>
             </div>
           )}

@@ -175,13 +175,22 @@ type ConfigSummary struct {
 	ExternalUIURL       string `json:"externalUIURL,omitempty"`
 }
 
+func isBuiltinProxyName(name string) bool {
+	switch name {
+	case "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE":
+		return true
+	default:
+		return false
+	}
+}
+
 func buildConfigSummary() ConfigSummary {
 	summary := ConfigSummary{ProxyPaused: executor.ProxyPaused()}
 	proxies := tunnel.Proxies()
-	for _, proxy := range proxies {
+	for name, proxy := range proxies {
 		if _, ok := proxy.Adapter().(outboundgroup.ProxyGroup); ok {
 			summary.ProxyGroupCount++
-		} else {
+		} else if !isBuiltinProxyName(name) {
 			summary.ProxyCount++
 		}
 	}
@@ -396,8 +405,15 @@ func buildHealthReport() HealthReport {
 		}
 	}
 
-	// Providers
-	for name, provider := range tunnel.Providers() {
+	// Providers (sorted for deterministic reports)
+	proxyProviders := tunnel.Providers()
+	proxyProviderNames := make([]string, 0, len(proxyProviders))
+	for name := range proxyProviders {
+		proxyProviderNames = append(proxyProviderNames, name)
+	}
+	sort.Strings(proxyProviderNames)
+	for _, name := range proxyProviderNames {
+		provider := proxyProviders[name]
 		if statusProvider, ok := provider.(P.StatusProvider); ok {
 			status := statusProvider.Status()
 			if status.LastError != "" {
@@ -405,7 +421,14 @@ func buildHealthReport() HealthReport {
 			}
 		}
 	}
-	for name, provider := range tunnel.RuleProviders() {
+	ruleProviders := tunnel.RuleProviders()
+	ruleProviderNames := make([]string, 0, len(ruleProviders))
+	for name := range ruleProviders {
+		ruleProviderNames = append(ruleProviderNames, name)
+	}
+	sort.Strings(ruleProviderNames)
+	for _, name := range ruleProviderNames {
+		provider := ruleProviders[name]
 		if statusProvider, ok := provider.(P.StatusProvider); ok {
 			status := statusProvider.Status()
 			if status.LastError != "" {
@@ -424,7 +447,7 @@ func buildHealthReport() HealthReport {
 
 	// Network / listeners / TUN / DNS diagnostics
 	paused := executor.ProxyPaused()
-	general := executor.GetGeneral()
+	tunState := listener.GetTunConf()
 	ports := listener.GetPorts()
 	bind := portBindAddress(raw)
 	portSpecs := []struct {
@@ -443,9 +466,12 @@ func buildHealthReport() HealthReport {
 	network.DNSListen = raw.DNS.Listen
 	network.DNSRunning = resolver.DefaultResolver != nil
 	network.TunDesired = raw.Tun.Enable
-	network.TunEnabled = general.Tun.Enable
-	network.TunStack = general.Tun.Stack.String()
-	network.TunDevice = general.Tun.Device
+	network.TunEnabled = !paused && tunState.Enable
+	network.TunStack = raw.Tun.Stack.String()
+	network.TunDevice = raw.Tun.Device
+	if tunState.Enable && tunState.Device != "" {
+		network.TunDevice = tunState.Device
+	}
 	for _, spec := range portSpecs {
 		actual := spec.actual
 		status := PortStatus{
@@ -465,7 +491,7 @@ func buildHealthReport() HealthReport {
 		}
 		network.Ports = append(network.Ports, status)
 	}
-	if !paused && raw.Tun.Enable && !general.Tun.Enable {
+	if !paused && raw.Tun.Enable && !network.TunEnabled {
 		addWarning("error", "tun", "TUN 未成功启用", "TUN 已配置启用但运行状态为关闭，可能缺少管理员/root 权限或虚拟网卡不可用", "tun", "#/diagnostics", nil)
 	}
 
@@ -490,12 +516,20 @@ func buildHealthReport() HealthReport {
 		report.GeoFiles = append(report.GeoFiles, status)
 	}
 	usesGeoIP, usesGeoSite := false, false
-	for _, rule := range tunnel.Rules() {
+	markGeoUsage := func(rule C.Rule) {
 		switch rule.RuleType() {
 		case C.GEOIP, C.SrcGEOIP:
 			usesGeoIP = true
 		case C.GEOSITE:
 			usesGeoSite = true
+		}
+	}
+	for _, rule := range tunnel.Rules() {
+		markGeoUsage(rule)
+	}
+	for _, group := range tunnel.SubRules() {
+		for _, rule := range group {
+			markGeoUsage(rule)
 		}
 	}
 	if raw.DNS.Enable && raw.DNS.FallbackFilter.GeoIP {
@@ -527,7 +561,7 @@ func buildHealthReport() HealthReport {
 	// Rule references
 	ruleCheck := RuleCheckDiagnostics{SubRuleGroups: len(tunnel.SubRules())}
 	proxies := tunnel.Proxies()
-	ruleProviders := tunnel.RuleProviders()
+	ruleProviders = tunnel.RuleProviders()
 	missingProviderSet := map[string]struct{}{}
 	missingTargetSet := map[string]struct{}{}
 	checkRule := func(rule C.Rule) {
@@ -594,17 +628,30 @@ func buildHealthReport() HealthReport {
 			secret = svc.Secret
 		}
 	}
+	if runtimeAddr, runtimeTLS, runtimeUnix, runtimePipe, recorded := currentRuntimeController(); recorded {
+		controlAddr = runtimeAddr
+		controlTLSAddr = runtimeTLS
+		controlUnix = runtimeUnix
+		controlPipe = runtimePipe
+		if runtimeSecretHolder.AuthEnabled() {
+			secret = runtimeSecretHolder.Get()
+		} else {
+			secret = ""
+		}
+	}
 	security := SecurityDiagnostics{
 		SecretSet:       secret != "",
 		RiskLevel:       "ok",
 		Checks:          make([]SecurityCheck, 0),
 		Recommendations: make([]string, 0),
 	}
+	controlConfigured := false
 	appendControlCheck := func(name, address string) {
 		address = strings.TrimSpace(address)
 		if address == "" {
 			return
 		}
+		controlConfigured = true
 		exposed, loopback := controlEndpointExposure(address)
 		check := SecurityCheck{
 			Name:      name,
@@ -643,6 +690,7 @@ func buildHealthReport() HealthReport {
 	appendControlCheck("HTTP 控制面", controlAddr)
 	appendControlCheck("TLS 控制面", controlTLSAddr)
 	if strings.TrimSpace(controlUnix) != "" {
+		controlConfigured = true
 		security.Checks = append(security.Checks, SecurityCheck{
 			Name:      "Unix Socket",
 			Address:   controlUnix,
@@ -653,6 +701,7 @@ func buildHealthReport() HealthReport {
 		})
 	}
 	if strings.TrimSpace(controlPipe) != "" {
+		controlConfigured = true
 		security.Checks = append(security.Checks, SecurityCheck{
 			Name:      "Named Pipe",
 			Address:   controlPipe,
@@ -665,7 +714,7 @@ func buildHealthReport() HealthReport {
 	if security.Exposed {
 		security.Recommendations = append(security.Recommendations, "将 external-controller / external-controller-tls 限制为 127.0.0.1 或 [::1]，仅在本机管理")
 	}
-	if !security.SecretSet {
+	if !security.SecretSet && controlConfigured {
 		security.Recommendations = append(security.Recommendations, "设置强 API 密钥（secret），保护控制面 API 不被未授权访问")
 	}
 	if len(security.Recommendations) == 0 && len(security.Checks) > 0 {
@@ -720,11 +769,23 @@ type connBytes struct {
 	down int64
 }
 
+type topStatsAttribution struct {
+	domain string
+	proxy  string
+}
+
 type topStatsAccumulator struct {
 	mu      sync.Mutex
 	domains map[string]*TopStat
 	proxies map[string]*TopStat
 	prev    map[string]connBytes
+	counted map[string]topStatsAttribution
+}
+
+type topStatsConnection struct {
+	bytes connBytes
+	meta  *C.Metadata
+	chain C.Chain
 }
 
 var (
@@ -732,14 +793,15 @@ var (
 		domains: map[string]*TopStat{},
 		proxies: map[string]*TopStat{},
 		prev:    map[string]connBytes{},
+		counted: map[string]topStatsAttribution{},
 	}
 	topStatsOnce sync.Once
 )
 
 func startTopStatsAggregator() {
 	topStatsOnce.Do(func() {
+		topStatsAcc.scan()
 		go func() {
-			topStatsAcc.scan()
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
 			for range ticker.C {
@@ -762,26 +824,67 @@ func connectionChainDisplay(chain C.Chain) string {
 	return strings.Join(parts, " → ")
 }
 
+const (
+	maxTopStatsEntries         = 4096
+	maxRecentClosedForTopStats = 200
+)
+
 func (a *topStatsAccumulator) scan() {
-	type currentConn struct {
-		bytes connBytes
-		info  *statistic.TrackerInfo
-	}
-	current := map[string]currentConn{}
+	current := map[string]topStatsConnection{}
 	statistic.DefaultManager.Range(func(tracker statistic.Tracker) bool {
 		info := tracker.Info()
 		if info == nil {
 			return true
 		}
-		current[tracker.ID()] = currentConn{
+		current[tracker.ID()] = topStatsConnection{
 			bytes: connBytes{up: info.UploadTotal.Load(), down: info.DownloadTotal.Load()},
-			info:  info,
+			meta:  info.Metadata,
+			chain: info.Chain,
 		}
 		return true
 	})
+	// Connections closed since the previous scan have final byte counters in
+	// the recent closed history. Fold that tail delta in before dropping them.
+	a.mu.Lock()
+	prevIDs := make(map[string]struct{}, len(a.prev))
+	for id := range a.prev {
+		prevIDs[id] = struct{}{}
+	}
+	a.mu.Unlock()
+	for _, closed := range statistic.DefaultManager.RecentlyClosed(maxRecentClosedForTopStats) {
+		id := closed.UUID.String()
+		if _, active := current[id]; active {
+			continue
+		}
+		if _, tracked := prevIDs[id]; !tracked {
+			continue
+		}
+		if _, done := current[id]; done {
+			continue
+		}
+		meta := closed.Metadata
+		current[id] = topStatsConnection{
+			bytes: connBytes{up: closed.Upload, down: closed.Download},
+			meta:  &meta,
+			chain: closed.Chain,
+		}
+	}
+	a.aggregate(current)
+}
 
+func (a *topStatsAccumulator) aggregate(current map[string]topStatsConnection) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.domains == nil {
+		a.domains = map[string]*TopStat{}
+	}
+	if a.proxies == nil {
+		a.proxies = map[string]*TopStat{}
+	}
+	if a.counted == nil {
+		a.counted = map[string]topStatsAttribution{}
+	}
+	nextCounted := make(map[string]topStatsAttribution, len(a.counted))
 	for id, conn := range current {
 		prev, existed := a.prev[id]
 		delta := connBytes{}
@@ -797,10 +900,14 @@ func (a *topStatsAccumulator) scan() {
 				delta.down = 0
 			}
 		}
+		attribution := a.counted[id]
 		if delta.up == 0 && delta.down == 0 {
+			if attribution.domain != "" || attribution.proxy != "" {
+				nextCounted[id] = attribution
+			}
 			continue
 		}
-		meta := conn.info.Metadata
+		meta := conn.meta
 		domain := ""
 		if meta != nil {
 			domain = meta.Host
@@ -817,29 +924,54 @@ func (a *topStatsAccumulator) scan() {
 				entry = &TopStat{Name: domain}
 				a.domains[domain] = entry
 			}
-			if !existed {
+			if attribution.domain != domain {
 				entry.Connections++
+				attribution.domain = domain
 			}
 			entry.Upload += delta.up
 			entry.Download += delta.down
 			entry.Total = entry.Upload + entry.Download
 		}
-		proxyChain := connectionChainDisplay(conn.info.Chain)
+		proxyChain := connectionChainDisplay(conn.chain)
 		entry := a.proxies[proxyChain]
 		if entry == nil {
 			entry = &TopStat{Name: proxyChain}
 			a.proxies[proxyChain] = entry
 		}
-		if !existed {
+		if attribution.proxy != proxyChain {
 			entry.Connections++
+			attribution.proxy = proxyChain
 		}
 		entry.Upload += delta.up
 		entry.Download += delta.down
 		entry.Total = entry.Upload + entry.Download
+		nextCounted[id] = attribution
 	}
+	a.counted = nextCounted
 	a.prev = make(map[string]connBytes, len(current))
 	for id, conn := range current {
 		a.prev[id] = conn.bytes
+	}
+	pruneTopStatsMap(a.domains, maxTopStatsEntries)
+	pruneTopStatsMap(a.proxies, maxTopStatsEntries)
+}
+
+func pruneTopStatsMap(stats map[string]*TopStat, max int) {
+	if len(stats) <= max {
+		return
+	}
+	entries := make([]*TopStat, 0, len(stats))
+	for _, entry := range stats {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Total == entries[j].Total {
+			return entries[i].Name < entries[j].Name
+		}
+		return entries[i].Total < entries[j].Total
+	})
+	for _, entry := range entries[:len(entries)-max] {
+		delete(stats, entry.Name)
 	}
 }
 

@@ -10,9 +10,9 @@ import (
 )
 
 var (
-	urlPattern    = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	urlPattern    = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
 	bearerPattern = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	kvPattern     = regexp.MustCompile(`(?i)((?:secret|token|password|passwd|api[_-]?key|private[_-]?key|psk|uuid)\s*[:=]\s*)([^\s,;'"\]]+)`)
+	kvPattern     = regexp.MustCompile(`(?i)(["']?(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|psk|uuid)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"\]]+)`)
 	authPattern   = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)([A-Za-z][A-Za-z0-9_-]*)\s+([^\s,;'"\]]+)`)
 )
 
@@ -26,6 +26,13 @@ func URL(raw string) string {
 	if err != nil {
 		if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
 			raw = raw[:idx]
+		}
+		// Malformed URLs can still carry credentials before '@'.
+		if scheme := strings.Index(raw, "://"); scheme >= 0 {
+			authority := raw[scheme+3:]
+			if at := strings.IndexByte(authority, '@'); at >= 0 {
+				raw = raw[:scheme+3] + authority[at+1:]
+			}
 		}
 		return raw
 	}
@@ -48,7 +55,53 @@ func URL(raw string) string {
 	if u.Fragment != "" {
 		u.Fragment = "***"
 	}
+	if u.Path != "" && u.Path != "/" {
+		segments := strings.Split(u.Path, "/")
+		changed := false
+		for i, segment := range segments {
+			if looksLikeTokenSegment(segment) {
+				segments[i] = "***"
+				changed = true
+			}
+		}
+		if changed {
+			u.Path = strings.Join(segments, "/")
+			u.RawPath = ""
+		}
+	}
 	return u.String()
+}
+
+func looksLikeTokenSegment(segment string) bool {
+	if len(segment) < 20 {
+		return false
+	}
+	hasLetter, hasDigit := false, false
+	for _, r := range segment {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+			hasLetter = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case r == '-', r == '_', r == '~':
+		default:
+			return false
+		}
+	}
+	if hasLetter && hasDigit {
+		return true
+	}
+	if len(segment) >= 32 && hasLetter {
+		allHex := true
+		for _, r := range strings.ToLower(segment) {
+			if !((r >= 'a' && r <= 'f') || (r >= '0' && r <= '9')) {
+				allHex = false
+				break
+			}
+		}
+		return allHex
+	}
+	return false
 }
 
 // Text redacts URLs, bearer tokens and common secret key/value patterns from

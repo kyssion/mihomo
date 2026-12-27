@@ -91,6 +91,11 @@ func TestRuleWindowTracker(t *testing.T) {
 	if hits != 0 || misses != 0 {
 		t.Fatalf("zero window should return zeros, got %d/%d", hits, misses)
 	}
+	tracker.reset()
+	hits, misses = tracker.windowFor("0:key", 300)
+	if hits != 0 || misses != 0 {
+		t.Fatalf("reset should clear window buckets, got %d/%d", hits, misses)
+	}
 }
 
 func TestGetConnectionHistoryHandler(t *testing.T) {

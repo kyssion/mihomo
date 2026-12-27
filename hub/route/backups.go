@@ -105,7 +105,8 @@ func downloadBackup(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError("config manager is not initialized"))
 		return
 	}
-	record, err := m.GetBackup(getEscapeParam(r, "id"))
+	id := getEscapeParam(r, "id")
+	record, err := m.GetBackup(id)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, os.ErrNotExist) {
@@ -116,7 +117,7 @@ func downloadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="mihomo-backup-%s.json"`, record.ID))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="mihomo-backup-%s.json"`, id))
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	_ = encoder.Encode(record)
@@ -132,6 +133,10 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	id := getEscapeParam(r, "id")
+	oldSecret := ""
+	if svc := m.Service(); svc != nil {
+		oldSecret = svc.Secret
+	}
 	meta, applied, err := m.RestoreBackup(ctx, id)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -144,11 +149,23 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recordAudit(r, "backup", "backup.restore", meta.ID, fmt.Sprintf("恢复备份 %s（applied=%v）", meta.Kind, applied), nil)
-	render.JSON(w, r, render.M{
+	response := render.M{
 		"status":  "ok",
 		"applied": applied,
 		"backup":  meta,
-	})
+	}
+	if meta.Kind == configmanager.BackupKindServiceConfig {
+		newSecret := ""
+		if svc := m.Service(); svc != nil {
+			newSecret = svc.Secret
+		}
+		secretChanged, secretApplied, reauthRequired := applyServiceSecretChange(oldSecret, newSecret)
+		response["restart-required"] = true
+		response["secret-changed"] = secretChanged
+		response["secret-applied"] = secretApplied
+		response["reauth-required"] = reauthRequired
+	}
+	render.JSON(w, r, response)
 }
 
 func deleteBackup(w http.ResponseWriter, r *http.Request) {

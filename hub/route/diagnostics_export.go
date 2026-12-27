@@ -133,9 +133,9 @@ func exportDiagnostics(w http.ResponseWriter, r *http.Request) {
 		serviceInfo.HomeDir = manager.HomeDir()
 		serviceInfo.ServicePath = manager.ServicePath()
 		serviceInfo.Explicit = manager.IsExplicit()
-		serviceInfo.ActiveConfigSource = manager.Service().ActiveConfigSource
 		serviceInfo.CurrentConfigSource = manager.CurrentSource()
 		if svc := manager.Service(); svc != nil {
+			serviceInfo.ActiveConfigSource = svc.ActiveConfigSource
 			serviceInfo.ProxyEnabled = svc.ProxyEnabled
 			serviceInfo.ExternalController = svc.ExternalController
 			serviceInfo.ExternalControllerTLS = svc.ExternalControllerTLS

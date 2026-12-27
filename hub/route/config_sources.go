@@ -413,6 +413,23 @@ func serviceUpdateDetail(oldSvc, newSvc *config.ServiceConfig) string {
 	return "修改字段: " + strings.Join(changed, ", ")
 }
 
+// applyServiceSecretChange updates the runtime API authentication secret when
+// the control-plane router has authentication middleware installed. When the
+// process started without a secret, a restart is required before a new secret
+// can take effect (the router was built without auth middleware).
+func applyServiceSecretChange(oldSecret, newSecret string) (changed, applied, reauthRequired bool) {
+	if oldSecret == newSecret {
+		return false, false, false
+	}
+	changed = true
+	reauthRequired = newSecret != ""
+	if runtimeSecretHolder.AuthEnabled() {
+		setRuntimeSecret(newSecret)
+		applied = true
+	}
+	return changed, applied, reauthRequired
+}
+
 func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 	m := configmanager.Current()
 	if m == nil {
@@ -483,23 +500,14 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "service", "service.update", "service.yaml", detail, err)
 		return
 	}
-	secretChanged := svc.Secret != oldSecret
-	secretApplied := false
-	if secretChanged && oldSecret != "" {
-		// Existing authenticated control-plane routers are attached to the
-		// runtime holder; apply the new secret immediately. When the process
-		// started without a secret, the router has no auth middleware and the
-		// change takes effect after restart.
-		setRuntimeSecret(svc.Secret)
-		secretApplied = true
-	}
+	secretChanged, secretApplied, reauthRequired := applyServiceSecretChange(oldSecret, svc.Secret)
 	recordAudit(r, "service", "service.update", "service.yaml", detail, nil)
 	render.JSON(w, r, render.M{
 		"status":           "ok",
 		"restart-required": true,
 		"secret-changed":   secretChanged,
 		"secret-applied":   secretApplied,
-		"reauth-required":  secretChanged && svc.Secret != "",
+		"reauth-required":  reauthRequired,
 	})
 }
 
@@ -613,7 +621,12 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	if svc := m.Service(); svc != nil && svc.ActiveConfigSource == name {
-		m.BackupBeforeReload()
+		if err := m.BackupBeforeReload(); err != nil {
+			render.Status(r, http.StatusInternalServerError)
+			render.JSON(w, r, newError(err.Error()))
+			recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源前备份失败", err)
+			return
+		}
 	}
 	if err := m.RefreshSource(ctx, name); err != nil {
 		render.Status(r, http.StatusBadGateway)

@@ -160,7 +160,7 @@ func TestPersistLocalOverridesClearsFollowSourceMarkers(t *testing.T) {
 		TcpConcurrent:   &tcpConcurrent,
 		FindProcessMode: &findMode,
 		InterfaceName:   &iface,
-		Tun:             &tunSchema{Enable: false},
+		Tun:             &tunSchema{Enable: ptr(false)},
 	}
 	persistLocalOverrides(svc, patch, effective)
 	for _, key := range svc.FollowSource {

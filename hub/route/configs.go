@@ -110,7 +110,7 @@ func configPatchDetail(general *configSchema) string {
 }
 
 type tunSchema struct {
-	Enable              bool        `yaml:"enable" json:"enable"`
+	Enable              *bool       `yaml:"enable" json:"enable"`
 	Device              *string     `yaml:"device" json:"device"`
 	Stack               *C.TUNStack `yaml:"stack" json:"stack"`
 	DNSMode             *string     `yaml:"dns-mode" json:"dns-mode,omitempty"`
@@ -149,6 +149,7 @@ type tunSchema struct {
 	EndpointIndependentNat                *bool           `yaml:"endpoint-independent-nat" json:"endpoint-independent-nat,omitempty"`
 	UDPTimeout                            *int64          `yaml:"udp-timeout" json:"udp-timeout,omitempty"`
 	ICMPTimeout                           *int64          `yaml:"icmp-timeout" json:"icmp-timeout,omitempty"`
+	DisableICMPForwarding                 *bool           `yaml:"disable-icmp-forwarding" json:"disable-icmp-forwarding,omitempty"`
 	CongestionController                  *string         `yaml:"congestion-controller" json:"congestion-controller,omitempty"`
 	FileDescriptor                        *int            `yaml:"file-descriptor" json:"file-descriptor"`
 
@@ -166,7 +167,7 @@ type tunSchema struct {
 }
 
 type tuicServerSchema struct {
-	Enable                bool               `yaml:"enable" json:"enable"`
+	Enable                *bool              `yaml:"enable" json:"enable"`
 	Listen                *string            `yaml:"listen" json:"listen"`
 	Token                 *[]string          `yaml:"token" json:"token"`
 	Users                 *map[string]string `yaml:"users" json:"users,omitempty"`
@@ -207,7 +208,12 @@ func resetConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
-	m.BackupBeforeReload()
+	if err := m.BackupBeforeReload(); err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源前备份失败", err)
+		return
+	}
 	if err := m.ApplyActive(ctx); err != nil {
 		render.Status(r, http.StatusBadGateway)
 		render.JSON(w, r, newError(err.Error()))
@@ -247,7 +253,9 @@ func updateProxyControl(w http.ResponseWriter, r *http.Request) {
 
 func pointerOrDefaultTun(p *tunSchema, def LC.Tun) LC.Tun {
 	if p != nil {
-		def.Enable = p.Enable
+		if p.Enable != nil {
+			def.Enable = *p.Enable
+		}
 		if p.Device != nil {
 			def.Device = *p.Device
 		}
@@ -371,6 +379,9 @@ func pointerOrDefaultTun(p *tunSchema, def LC.Tun) LC.Tun {
 		if p.ICMPTimeout != nil {
 			def.ICMPTimeout = *p.ICMPTimeout
 		}
+		if p.DisableICMPForwarding != nil {
+			def.DisableICMPForwarding = *p.DisableICMPForwarding
+		}
 		if p.CongestionController != nil {
 			def.CongestionController = *p.CongestionController
 		}
@@ -392,7 +403,9 @@ func pointerOrDefaultTun(p *tunSchema, def LC.Tun) LC.Tun {
 
 func pointerOrDefaultTuicServer(p *tuicServerSchema, def LC.TuicServer) LC.TuicServer {
 	if p != nil {
-		def.Enable = p.Enable
+		if p.Enable != nil {
+			def.Enable = *p.Enable
+		}
 		if p.Listen != nil {
 			def.Listen = *p.Listen
 		}
@@ -534,6 +547,61 @@ func persistLocalOverrides(svc *config.ServiceConfig, patch *configSchema, effec
 	}
 }
 
+func validateGeneralPatch(patch *configSchema) error {
+	checkPort := func(name string, port *int) error {
+		if port == nil {
+			return nil
+		}
+		if *port < 0 || *port > 65535 {
+			return fmt.Errorf("%s must be between 0 and 65535", name)
+		}
+		return nil
+	}
+	for name, port := range map[string]*int{
+		"port":        patch.Port,
+		"socks-port":  patch.SocksPort,
+		"redir-port":  patch.RedirPort,
+		"tproxy-port": patch.TProxyPort,
+		"mixed-port":  patch.MixedPort,
+	} {
+		if err := checkPort(name, port); err != nil {
+			return err
+		}
+	}
+	if patch.Mode != nil {
+		switch *patch.Mode {
+		case tunnel.Global, tunnel.Rule, tunnel.Direct:
+		default:
+			return fmt.Errorf("invalid mode %d", *patch.Mode)
+		}
+	}
+	if patch.LogLevel != nil {
+		switch *patch.LogLevel {
+		case log.DEBUG, log.INFO, log.WARNING, log.ERROR, log.SILENT:
+		default:
+			return fmt.Errorf("invalid log-level %d", *patch.LogLevel)
+		}
+	}
+	if patch.FindProcessMode != nil {
+		switch *patch.FindProcessMode {
+		case process.FindProcessStrict, process.FindProcessAlways, process.FindProcessOff:
+		default:
+			return fmt.Errorf("invalid find-process-mode %d", *patch.FindProcessMode)
+		}
+	}
+	if patch.GeoUpdateInterval != nil && *patch.GeoUpdateInterval < 0 {
+		return fmt.Errorf("geo-update-interval must be >= 0")
+	}
+	if patch.Tun != nil && patch.Tun.Stack != nil {
+		switch *patch.Tun.Stack {
+		case C.TunGvisor, C.TunSystem, C.TunMixed, C.TunMips:
+		default:
+			return fmt.Errorf("invalid tun stack %d", *patch.Tun.Stack)
+		}
+	}
+	return nil
+}
+
 func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	general := &configSchema{}
 	if err := render.DecodeJSON(r.Body, &general); err != nil {
@@ -542,7 +610,14 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config", "config.patch", "runtime", "请求参数无效", err)
 		return
 	}
+	if err := validateGeneralPatch(general); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config", "config.patch", "runtime", configPatchDetail(general), err)
+		return
+	}
 	detail := configPatchDetail(general)
+	before := executor.SnapshotGeneral()
 
 	var applied *config.General
 	err := executor.PatchGeneral(func(current *config.General) {
@@ -624,6 +699,10 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 			})
 			if err == nil {
 				m.SyncEffectiveRaw()
+			} else if before != nil {
+				if rollbackErr := executor.RestoreGeneral(before); rollbackErr != nil {
+					err = fmt.Errorf("%w (rollback runtime config failed: %v)", err, rollbackErr)
+				}
 			}
 		}
 	}
@@ -652,9 +731,9 @@ func parseConfigWithService(buf []byte) (*config.Config, error) {
 	return executor.ParseWithBytes(buf)
 }
 
-func parseConfigRequest(req *configUpdateRequest) (*config.Config, error) {
+func loadConfigRequestBytes(req *configUpdateRequest) ([]byte, error) {
 	if req.Payload != "" {
-		return parseConfigWithService([]byte(req.Payload))
+		return []byte(req.Payload), nil
 	}
 	path := req.Path
 	if path == "" { // default path unneeded any safe check
@@ -673,6 +752,14 @@ func parseConfigRequest(req *configUpdateRequest) (*config.Config, error) {
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("configuration file %s is empty", path)
+	}
+	return data, nil
+}
+
+func parseConfigRequest(req *configUpdateRequest) (*config.Config, error) {
+	data, err := loadConfigRequestBytes(req)
+	if err != nil {
+		return nil, err
 	}
 	return parseConfigWithService(data)
 }
@@ -723,7 +810,14 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	force := r.URL.Query().Get("force") == "true"
-	cfg, err := parseConfigRequest(&req)
+	data, err := loadConfigRequestBytes(&req)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "config", "config.apply", "runtime", "应用临时 YAML 配置失败", err)
+		return
+	}
+	cfg, err := parseConfigWithService(data)
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
@@ -732,6 +826,9 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	executor.ApplyConfig(cfg, force)
+	if m := configmanager.Current(); m != nil {
+		m.SetTemporaryConfig(data)
+	}
 	target := "temporary-yaml"
 	if req.Path != "" {
 		target = req.Path

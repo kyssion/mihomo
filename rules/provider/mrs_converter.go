@@ -13,6 +13,9 @@ import (
 )
 
 func ConvertToMrs(buf []byte, behavior P.RuleBehavior, format P.RuleFormat, w io.Writer) (err error) {
+	if behavior != P.Domain && behavior != P.IPCIDR {
+		return fmt.Errorf("MRS conversion supports domain and ipcidr behaviors only, got %s", behavior.String())
+	}
 	strategy := newStrategy(behavior, nil)
 	strategy, err = rulesParse(buf, strategy, format)
 	if err != nil {

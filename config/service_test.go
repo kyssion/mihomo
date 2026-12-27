@@ -189,3 +189,35 @@ func TestNormalizeAndValidateSources(t *testing.T) {
 		t.Fatal("expected unsafe external-ui-name to be rejected")
 	}
 }
+
+func TestNormalizeAndValidateControlListenAddresses(t *testing.T) {
+	home := t.TempDir()
+	C.SetHomeDir(home)
+	localPath := filepath.Join(home, "clash-config.yaml")
+	valid := []string{"", "127.0.0.1:9090", "localhost:9090", ":9090", "[::1]:9090", "0.0.0.0:1", "example.com:65535"}
+	for _, address := range valid {
+		svc := DefaultServiceConfig()
+		svc.ExternalController = address
+		if err := svc.NormalizeAndValidate(home, localPath); err != nil {
+			t.Fatalf("valid external-controller %q rejected: %v", address, err)
+		}
+		svc = DefaultServiceConfig()
+		svc.ExternalControllerTLS = address
+		if err := svc.NormalizeAndValidate(home, localPath); err != nil {
+			t.Fatalf("valid external-controller-tls %q rejected: %v", address, err)
+		}
+	}
+	invalid := []string{"127.0.0.1", "not-an-address", "127.0.0.1:abc", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:9090 extra"}
+	for _, address := range invalid {
+		svc := DefaultServiceConfig()
+		svc.ExternalController = address
+		if err := svc.NormalizeAndValidate(home, localPath); err == nil {
+			t.Fatalf("invalid external-controller %q accepted", address)
+		}
+		svc = DefaultServiceConfig()
+		svc.ExternalControllerTLS = address
+		if err := svc.NormalizeAndValidate(home, localPath); err == nil {
+			t.Fatalf("invalid external-controller-tls %q accepted", address)
+		}
+	}
+}

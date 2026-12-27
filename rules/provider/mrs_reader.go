@@ -53,8 +53,11 @@ func rulesMrsParse(buf []byte, strategy ruleStrategy) (ruleStrategy, error) {
 		if err != nil {
 			return nil, err
 		}
-		if length < 0 {
-			return nil, errors.New("length is invalid")
+		if count < 0 || count > int64(^uint(0)>>1) {
+			return nil, errors.New("rule count is invalid")
+		}
+		if length < 0 || length > 1<<20 {
+			return nil, errors.New("extra length is invalid")
 		}
 		if length > 0 {
 			extra := make([]byte, length)
