@@ -5160,8 +5160,3 @@ button.dns-history-row:hover {
   line-height: 1.55;
   text-align: left;
 }
-
-.desktop-actions {
-  margin-top: 12px;
-  flex-wrap: wrap;
-}

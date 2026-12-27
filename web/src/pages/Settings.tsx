@@ -19,15 +19,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { api, getSecret, resolveApiUrl } from '../lib/api';
-import {
-  getDesktopStatus,
-  isDesktopRuntime,
-  openConfigDir,
-  openLogDir,
-  restartDesktopCore,
-  type DesktopStatus,
-} from '../lib/desktop';
+import { api, getSecret } from '../lib/api';
 import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, Field, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
@@ -181,10 +173,6 @@ export function SettingsPage() {
   const [storageListLoading, setStorageListLoading] = useState(true);
   const [storageListError, setStorageListError] = useState<string | null>(null);
   const [storageDeleteTarget, setStorageDeleteTarget] = useState<string | null>(null);
-  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
-  const [desktopBusy, setDesktopBusy] = useState<string | null>(null);
-  const [desktopError, setDesktopError] = useState('');
-  const desktopRuntime = isDesktopRuntime();
   const dirtyRef = useRef({ general: false, tun: false, tuic: false });
 
   useEffect(() => {
@@ -653,7 +641,7 @@ export function SettingsPage() {
     const secret = getSecret();
     if (secret) headers.set('Authorization', `Bearer ${secret}`);
     try {
-      const res = await fetch(resolveApiUrl(path), { headers });
+      const res = await fetch(path, { headers });
       if (!res.ok) {
         const text = await res.text();
         throw new Error(text || `${res.status} ${res.statusText}`);
@@ -700,48 +688,6 @@ export function SettingsPage() {
     void refreshStorageEntries(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const refreshDesktopStatus = async () => {
-    if (!desktopRuntime) return;
-    try {
-      setDesktopStatus(await getDesktopStatus());
-      setDesktopError('');
-    } catch (err) {
-      setDesktopError((err as Error).message || '读取桌面内核状态失败');
-    }
-  };
-
-  useEffect(() => {
-    if (!desktopRuntime) return;
-    void refreshDesktopStatus();
-    const timer = window.setInterval(() => void refreshDesktopStatus(), 5000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [desktopRuntime]);
-
-  const handleDesktopRestart = async () => {
-    setDesktopBusy('restart');
-    try {
-      await restartDesktopCore();
-      window.location.reload();
-    } catch (err) {
-      setDesktopError((err as Error).message || '重启桌面内核失败');
-      setDesktopBusy(null);
-    }
-  };
-
-  const handleOpenDesktopPath = async (kind: 'config' | 'log') => {
-    setDesktopBusy(kind);
-    try {
-      if (kind === 'config') await openConfigDir();
-      else await openLogDir();
-      setDesktopError('');
-    } catch (err) {
-      setDesktopError((err as Error).message || '打开目录失败');
-    } finally {
-      setDesktopBusy(null);
-    }
-  };
 
   const storageKeyTrimmed = storageKey.trim();
   const storageKeyBytes = new TextEncoder().encode(storageKeyTrimmed).length;
@@ -1707,99 +1653,6 @@ export function SettingsPage() {
           </div>
         </div>
       </Card>
-
-      {desktopRuntime && (
-        <Card
-          title={
-            <span className="title-with-icon">
-              <Settings2 size={18} /> 桌面版内核
-            </span>
-          }
-          subtitle="由桌面外壳托管独立 mihomo sidecar，配置目录与日志均位于用户数据目录"
-          actions={
-            <div className="card-actions">
-              <Badge tone={desktopStatus?.running ? 'success' : 'danger'}>
-                {desktopStatus?.running ? '内核运行中' : '内核未运行'}
-              </Badge>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={desktopBusy !== null}
-                onClick={() => void refreshDesktopStatus()}
-              >
-                <RefreshCw size={14} /> 刷新状态
-              </button>
-            </div>
-          }
-        >
-          <div className="info-grid">
-            <div className="info-cell">
-              <span>内核 PID</span>
-              <strong className="mono">{desktopStatus?.pid ?? '—'}</strong>
-            </div>
-            <div className="info-cell">
-              <span>控制面地址</span>
-              <strong className="mono">{desktopStatus?.apiBase || '—'}</strong>
-            </div>
-            <div className="info-cell">
-              <span>平台 / 外壳版本</span>
-              <strong>{desktopStatus ? `${desktopStatus.platform} · ${desktopStatus.appVersion}` : '—'}</strong>
-            </div>
-            <div className="info-cell">
-              <span>配置目录</span>
-              <strong className="mono ellipsis" title={desktopStatus?.configDir}>
-                {desktopStatus?.configDir || '—'}
-              </strong>
-            </div>
-            <div className="info-cell">
-              <span>日志文件</span>
-              <strong className="mono ellipsis" title={desktopStatus?.logPath}>
-                {desktopStatus?.logPath || '—'}
-              </strong>
-            </div>
-          </div>
-          {desktopStatus?.error && (
-            <div className="form-error">
-              <AlertTriangle size={14} /> {desktopStatus.error}
-            </div>
-          )}
-          {desktopError && (
-            <div className="form-error">
-              <AlertTriangle size={14} /> {desktopError}
-            </div>
-          )}
-          <div className="card-actions desktop-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={desktopBusy !== null}
-              onClick={() => void handleOpenDesktopPath('config')}
-            >
-              {desktopBusy === 'config' ? <Spinner size={14} /> : <HardDrive size={14} />} 打开配置目录
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={desktopBusy !== null}
-              onClick={() => void handleOpenDesktopPath('log')}
-            >
-              {desktopBusy === 'log' ? <Spinner size={14} /> : <FileCode2 size={14} />} 打开日志目录
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={desktopBusy !== null}
-              onClick={() => void handleDesktopRestart()}
-            >
-              {desktopBusy === 'restart' ? <Spinner size={14} /> : <RotateCcw size={14} />} 重启桌面内核
-            </button>
-          </div>
-          <div className="hint-line">
-            <Info size={14} />
-            <span>桌面壳会在关闭窗口时最小化到系统托盘；请从托盘菜单选择“退出”以完整退出应用并停止内核。</span>
-          </div>
-        </Card>
-      )}
 
       <Card
         title={
