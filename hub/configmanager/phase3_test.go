@@ -13,6 +13,7 @@ import (
 	"github.com/metacubex/mihomo/component/configsource"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 const phase3LocalYAML = `mixed-port: 17910
@@ -400,6 +401,85 @@ func TestManagerBackupAndRestore(t *testing.T) {
 	}
 	if _, err := m.GetBackup(imported.ID); err == nil {
 		t.Fatal("deleted backup should be gone")
+	}
+
+	// downloaded config-source backup wrappers can be imported and restored
+	allBackups, err := m.ListBackups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sourceBackup *BackupMeta
+	for i := range allBackups {
+		if allBackups[i].Kind == BackupKindConfigSource && allBackups[i].Reason == "before-edit" {
+			sourceBackup = &allBackups[i]
+			break
+		}
+	}
+	if sourceBackup == nil {
+		t.Fatalf("expected before-edit config-source backup, got %+v", allBackups)
+	}
+	sourceRecord, err := m.GetBackup(sourceBackup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	importedSource, err := m.ImportBackup(BackupImport{
+		Kind:     sourceRecord.Kind,
+		Filename: sourceRecord.Filename,
+		Source:   sourceRecord.Source,
+		Content:  sourceRecord.Content,
+	})
+	if err != nil {
+		t.Fatalf("ImportBackup config-source: %v", err)
+	}
+	if importedSource.Kind != BackupKindConfigSource || importedSource.Source != "local" || importedSource.Reason != "imported" {
+		t.Fatalf("unexpected imported source backup meta: %+v", importedSource)
+	}
+	if _, err := m.ImportBackup(BackupImport{
+		Kind:    BackupKindConfigSource,
+		Source:  "missing-source",
+		Content: phase3LocalYAML,
+	}); err != nil {
+		t.Fatalf("config-source backup should be importable before its source exists: %v", err)
+	}
+	if _, applied, err := m.RestoreBackup(context.Background(), importedSource.ID); err != nil {
+		t.Fatalf("restore imported config-source backup: %v", err)
+	} else if !applied {
+		t.Fatal("restoring active local source backup should apply")
+	}
+	if err := m.DeleteBackup(importedSource.ID); err != nil {
+		t.Fatalf("DeleteBackup imported source: %v", err)
+	}
+}
+
+func TestManagerSyncEffectiveRawAfterOverrideUpdate(t *testing.T) {
+	m, _ := setupPhase3Manager(t, phase3LocalYAML)
+	svc, err := m.CloneService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ResetOverride("mode") {
+		t.Fatal("failed to reset mode override")
+	}
+	if err := m.UpdateServiceConfigAndApply(context.Background(), svc, true); err != nil {
+		t.Fatalf("reset mode apply: %v", err)
+	}
+	if m.EffectiveRaw().Mode.String() != "rule" {
+		t.Fatalf("expected source mode rule after reset, got %s", m.EffectiveRaw().Mode.String())
+	}
+	mode := tunnel.Direct
+	if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
+		svc.Mode = &mode
+		svc.MarkOverride("mode")
+	}); err != nil {
+		t.Fatalf("UpdateServiceOverrides mode: %v", err)
+	}
+	// Before syncing, the cached effective raw still reflects the old mode.
+	if m.EffectiveRaw().Mode.String() != "rule" {
+		t.Fatalf("expected stale raw before sync, got %s", m.EffectiveRaw().Mode.String())
+	}
+	m.SyncEffectiveRaw()
+	if m.EffectiveRaw().Mode.String() != "direct" {
+		t.Fatalf("SyncEffectiveRaw did not apply service override: %s", m.EffectiveRaw().Mode.String())
 	}
 }
 

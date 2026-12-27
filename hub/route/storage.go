@@ -50,20 +50,20 @@ func setStorage(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError("storage key must be 1-64 bytes"))
 		return
 	}
-	data, err := io.ReadAll(r.Body)
+	data, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024+1))
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
 		return
 	}
-	if !json.Valid(data) {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, newError("payload must be valid JSON"))
-		return
-	}
 	if len(data) > 1024*1024 {
 		render.Status(r, http.StatusRequestEntityTooLarge)
 		render.JSON(w, r, newError("payload exceeds 1MB limit"))
+		return
+	}
+	if !json.Valid(data) {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError("payload must be valid JSON"))
 		return
 	}
 	if err := cachefile.Cache().SetStorage(key, data); err != nil {

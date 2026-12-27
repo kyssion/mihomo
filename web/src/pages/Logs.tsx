@@ -28,7 +28,8 @@ export function LogsPage() {
 
   const onData = useCallback((entry: StructuredLogEntry) => {
     if (pausedRef.current) return;
-    const type = entry.level ?? 'info';
+    const rawLevel = entry.level ?? 'info';
+    const type = rawLevel === 'warn' ? 'warning' : rawLevel;
     const item: LogEntry = {
       type,
       payload: entry.message ?? '',

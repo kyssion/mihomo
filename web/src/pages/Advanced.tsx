@@ -1457,7 +1457,7 @@ export function AdvancedPage() {
                 onChange={(event) => setNtp({ ...ntp, port: event.target.value })}
               />
             </Field>
-            <Field label="同步间隔 (interval)" hint="单位秒，默认 30">
+            <Field label="同步间隔（分钟）(interval)" hint="单位分钟，默认 30">
               <input
                 className="input"
                 inputMode="numeric"

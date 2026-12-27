@@ -202,11 +202,18 @@ export function ProxiesPage() {
 
   const testAllGroups = async () => {
     setTestingAll(true);
+    let success = 0;
+    let failed = 0;
     for (const group of groups) {
-      await testGroup(group, true);
+      if (await testGroup(group, true)) success++;
+      else failed++;
     }
     setTestingAll(false);
-    toast('所有代理组测速完成', 'success');
+    if (failed === 0) {
+      toast(`所有代理组测速完成（${success} 个）`, 'success');
+    } else {
+      toast(`测速完成：成功 ${success} 个，失败 ${failed} 个`, 'error');
+    }
   };
 
   const selectedGroupCount = groups.length;

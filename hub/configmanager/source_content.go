@@ -143,6 +143,9 @@ func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, 
 		return nil, false, fmt.Errorf("config source %q: %w", name, C.Path.ErrNotSafePath(resolved))
 	}
 	oldData, readErr := os.ReadFile(resolved)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, false, fmt.Errorf("read local config source %q: %w", name, readErr)
+	}
 	if readErr == nil && len(oldData) > 0 {
 		if _, err := m.addBackup(BackupKindConfigSource, filepath.Base(resolved), name, "before-edit", oldData); err != nil {
 			log.Warnln("[Backup] snapshot config source %q before edit failed: %s", name, err.Error())
@@ -272,7 +275,6 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 	if oldName == newName {
 		return nil
 	}
-	m.backupServiceFile("before-source-rename", oldName)
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -305,6 +307,7 @@ func (m *Manager) RenameSource(oldName, newName string) error {
 		m.mu.Unlock()
 		return err
 	}
+	m.backupServiceFile("before-source-rename", oldName)
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		m.mu.Unlock()
 		return err

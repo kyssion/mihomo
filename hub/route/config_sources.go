@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -286,7 +287,33 @@ func updateServiceOverrides(svc *config.ServiceConfig, update *serviceOverridesU
 	}
 	if update.Tunnels != nil {
 		v := make([]LC.Tunnel, len(*update.Tunnels))
-		copy(v, *update.Tunnels)
+		for index, item := range *update.Tunnels {
+			networks := make([]string, 0, len(item.Network))
+			for _, network := range item.Network {
+				network = strings.ToLower(strings.TrimSpace(network))
+				if network != "tcp" && network != "udp" {
+					return fmt.Errorf("tunnels[%d]: invalid network %q (use tcp or udp)", index, network)
+				}
+				networks = append(networks, network)
+			}
+			if len(networks) == 0 {
+				return fmt.Errorf("tunnels[%d]: network is required", index)
+			}
+			address := strings.TrimSpace(item.Address)
+			if _, _, err := net.SplitHostPort(address); err != nil {
+				return fmt.Errorf("tunnels[%d]: invalid address %q: %w", index, address, err)
+			}
+			target := strings.TrimSpace(item.Target)
+			if _, _, err := net.SplitHostPort(target); err != nil {
+				return fmt.Errorf("tunnels[%d]: invalid target %q: %w", index, target, err)
+			}
+			v[index] = LC.Tunnel{
+				Network: networks,
+				Address: address,
+				Target:  target,
+				Proxy:   strings.TrimSpace(item.Proxy),
+			}
+		}
 		svc.Tunnels = &v
 		svc.MarkOverride("tunnels")
 	}
@@ -403,7 +430,8 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 	if update.TLS != nil {
 		svc.TLS = *update.TLS
 	}
-	if err := m.UpdateServiceConfig(r.Context(), svc); err != nil {
+	apply := !m.IsExplicit()
+	if err := m.UpdateServiceConfigAndApply(r.Context(), svc, apply); err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError(err.Error()))
 		return

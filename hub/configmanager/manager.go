@@ -246,6 +246,19 @@ func (m *Manager) EffectiveRaw() *config.RawConfig {
 	return m.lastRaw
 }
 
+// SyncEffectiveRaw re-applies the current service overlay onto the last
+// resolved Clash bytes so diffs and effective previews match runtime PATCHes.
+func (m *Manager) SyncEffectiveRaw() {
+	m.mu.RLock()
+	data := append([]byte(nil), m.lastBytes...)
+	svc := m.service
+	m.mu.RUnlock()
+	if len(data) == 0 {
+		return
+	}
+	m.rememberResolved(data, svc)
+}
+
 func (m *Manager) rememberResolved(data []byte, svc *config.ServiceConfig) {
 	if len(data) == 0 {
 		return
@@ -634,6 +647,7 @@ func (m *Manager) ApplyActive(ctx context.Context) error {
 		return errors.New("config applier is not configured")
 	}
 	if err := applier(data, svc); err != nil {
+		m.setError(src.Name, err.Error())
 		return err
 	}
 	m.rememberResolved(data, svc)
@@ -806,7 +820,6 @@ func (m *Manager) activateSource(ctx context.Context, name string) error {
 
 // UpdateSource creates or replaces a config source definition.
 func (m *Manager) UpdateSource(src config.ConfigSource) error {
-	m.backupServiceFile("before-source-update", src.Name)
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -832,6 +845,7 @@ func (m *Manager) UpdateSource(src config.ConfigSource) error {
 		m.mu.Unlock()
 		return err
 	}
+	m.backupServiceFile("before-source-update", src.Name)
 	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
 		m.mu.Unlock()
 		return err
@@ -880,6 +894,10 @@ func (m *Manager) DeleteSource(name string) error {
 		return err
 	}
 	m.service = clone
+	delete(m.lastErrors, name)
+	delete(m.errorHistory, name)
+	delete(m.lastSuccess, name)
+	delete(m.lastFromCache, name)
 	m.mu.Unlock()
 	_ = configsource.DeleteRemoteCache(m.homeDir, name)
 	m.RestartRefresh()

@@ -320,6 +320,9 @@ func (m *Manager) restoreFileContent(ctx context.Context, rec *BackupRecord, tar
 		return false, C.Path.ErrNotSafePath(target)
 	}
 	oldData, oldErr := os.ReadFile(target)
+	if oldErr != nil && !errors.Is(oldErr, os.ErrNotExist) {
+		return false, fmt.Errorf("read restore target %s: %w", target, oldErr)
+	}
 	if oldErr == nil && len(oldData) > 0 {
 		kind := BackupKindClashConfig
 		if sourceName != "" {
@@ -454,7 +457,25 @@ func (m *Manager) ImportBackup(imp BackupImport) (*BackupMeta, error) {
 		}
 		filename = filepath.Base(filename)
 		return m.addBackup(kind, filename, "", "imported", content)
+	case BackupKindConfigSource:
+		source := strings.TrimSpace(imp.Source)
+		if source == "" {
+			return nil, errors.New("config-source backup requires source name")
+		}
+		if err := m.validateClashYAML(content); err != nil {
+			return nil, err
+		}
+		if filename == "" {
+			if src, err := m.sourceConfig(source); err == nil && src.Type == config.ConfigSourceLocal {
+				filename = filepath.Base(config.ResolveSourcePath(m.homeDir, src.Path))
+			} else {
+				filename = source + ".yaml"
+			}
+		} else {
+			filename = filepath.Base(filename)
+		}
+		return m.addBackup(kind, filename, source, "imported", content)
 	default:
-		return nil, fmt.Errorf("unsupported backup kind %q (use service-config or clash-config)", kind)
+		return nil, fmt.Errorf("unsupported backup kind %q (use service-config, clash-config or config-source)", kind)
 	}
 }

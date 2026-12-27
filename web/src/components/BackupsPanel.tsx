@@ -268,7 +268,6 @@ export function BackupsPanel() {
                     <Badge tone={backup.kind === 'service-config' ? 'accent' : 'info'}>
                       {REASON_LABELS[backup.reason ?? ''] ?? backup.reason ?? '备份'}
                     </Badge>
-                    {backup.reason === 'imported' && <Badge tone="warning">导入</Badge>}
                   </div>
                   <div className="backup-entry-meta">
                     <span>

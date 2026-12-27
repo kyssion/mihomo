@@ -167,7 +167,7 @@ function serviceFormFrom(service: ServiceConfigInfo): ServiceForm {
 }
 
 export function SourcesPage() {
-  const { toast } = useApp();
+  const { toast, refreshConfig } = useApp();
   const poll = usePoll<ServiceResponse>(() => api.get<ServiceResponse>('/service'), 5000);
   const data = poll.data;
   const sources = data?.sources ?? [];
@@ -312,6 +312,7 @@ export function SourcesPage() {
       setSourceModalOpen(false);
       setTestResult(null);
       poll.refresh();
+      if (form.activate) await refreshConfig();
       window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
       toast((err as Error).message || '保存配置源失败', 'error');
@@ -370,6 +371,7 @@ export function SourcesPage() {
       toast(`已切换到配置源 ${name}`, 'success');
       setActivateTarget(null);
       poll.refresh();
+      await refreshConfig();
       window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
       const message = (err as Error).message || '切换配置源失败';
@@ -388,6 +390,7 @@ export function SourcesPage() {
       toast(`配置源 ${name} 已刷新`, 'success');
       if (fromModal) setRefreshConfirmTarget(null);
       poll.refresh();
+      if (fromModal) await refreshConfig();
       window.dispatchEvent(new Event('mihomo-backups-changed'));
       return true;
     } catch (err) {
@@ -465,6 +468,7 @@ export function SourcesPage() {
       setContentModalOpen(false);
       setContentValidation(null);
       poll.refresh();
+      if (res?.applied) await refreshConfig();
       window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
       const message = (err as Error).message || '保存配置源内容失败';

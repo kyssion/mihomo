@@ -3,7 +3,11 @@ package route
 import (
 	"testing"
 
+	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/config"
+	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 func TestNormalizeJSONNumbers(t *testing.T) {
@@ -87,5 +91,94 @@ func TestUpdateServiceOverrides(t *testing.T) {
 
 	if err := updateServiceOverrides(svc, &serviceOverridesUpdate{Reset: []string{"unknown-key"}}); err == nil {
 		t.Fatal("expected unknown reset key to fail")
+	}
+
+	invalidTunnel := &serviceOverridesUpdate{Tunnels: &[]LC.Tunnel{{
+		Network: []string{"sctp"},
+		Address: "127.0.0.1:6666",
+		Target:  "example.com:443",
+	}}}
+	if err := updateServiceOverrides(svc, invalidTunnel); err == nil {
+		t.Fatal("expected invalid tunnel network to be rejected")
+	}
+	invalidTarget := &serviceOverridesUpdate{Tunnels: &[]LC.Tunnel{{
+		Network: []string{"tcp"},
+		Address: "127.0.0.1:6666",
+		Target:  "missing-port",
+	}}}
+	if err := updateServiceOverrides(svc, invalidTarget); err == nil {
+		t.Fatal("expected invalid tunnel target to be rejected")
+	}
+	validTunnel := &serviceOverridesUpdate{Tunnels: &[]LC.Tunnel{{
+		Network: []string{"tcp", "udp"},
+		Address: " 127.0.0.1:6666 ",
+		Target:  "example.com:443",
+		Proxy:   " DIRECT ",
+	}}}
+	if err := updateServiceOverrides(svc, validTunnel); err != nil {
+		t.Fatalf("valid tunnel update failed: %v", err)
+	}
+	if svc.Tunnels == nil || len(*svc.Tunnels) != 1 {
+		t.Fatalf("tunnel override not stored: %#v", svc.Tunnels)
+	}
+	tunnel := (*svc.Tunnels)[0]
+	if tunnel.Address != "127.0.0.1:6666" || tunnel.Proxy != "DIRECT" || len(tunnel.Network) != 2 {
+		t.Fatalf("tunnel was not normalized: %+v", tunnel)
+	}
+}
+
+func TestPersistLocalOverridesClearsFollowSourceMarkers(t *testing.T) {
+	svc := config.DefaultServiceConfig()
+	svc.FollowSource = []string{
+		"mode", "log-level", "mixed-port", "tun", "sniffer", "sniffer-enabled",
+		"allow-lan", "tcp-concurrent", "find-process-mode", "interface-name",
+	}
+	mode := tunnel.Direct
+	logLevel := log.INFO
+	mixedPort := 17892
+	allowLan := true
+	snifferEnabled := true
+	tcpConcurrent := true
+	findMode := process.FindProcessAlways
+	iface := "utun9"
+	effective := &config.General{
+		Mode:            mode,
+		LogLevel:        logLevel,
+		TCPConcurrent:   tcpConcurrent,
+		FindProcessMode: findMode,
+		Interface:       iface,
+	}
+	effective.MixedPort = mixedPort
+	effective.AllowLan = allowLan
+	effective.Sniffing = snifferEnabled
+	patch := &configSchema{
+		Mode:            &mode,
+		LogLevel:        &logLevel,
+		MixedPort:       &mixedPort,
+		AllowLan:        &allowLan,
+		Sniffing:        &snifferEnabled,
+		TcpConcurrent:   &tcpConcurrent,
+		FindProcessMode: &findMode,
+		InterfaceName:   &iface,
+		Tun:             &tunSchema{Enable: false},
+	}
+	persistLocalOverrides(svc, patch, effective)
+	for _, key := range svc.FollowSource {
+		switch key {
+		case "mode", "log-level", "mixed-port", "tun", "sniffer-enabled", "allow-lan",
+			"tcp-concurrent", "find-process-mode", "interface-name":
+			t.Fatalf("patched field %s should no longer follow source: %+v", key, svc.FollowSource)
+		}
+	}
+	if svc.Mode == nil || svc.Mode.String() != "direct" || svc.MixedPort == nil || *svc.MixedPort != 17892 {
+		t.Fatalf("persisted overrides missing: %+v", svc)
+	}
+	if svc.SnifferEnabled == nil || !*svc.SnifferEnabled {
+		t.Fatalf("sniffer toggle override not persisted: %+v", svc.SnifferEnabled)
+	}
+	if !svc.IsFollowingSource("sniffer") {
+		// Keeping "sniffer" follow-source is allowed (and expected when no
+		// detailed override exists), but the master toggle must be overridden.
+		t.Fatalf("unexpected sniffer follow markers: %+v", svc.FollowSource)
 	}
 }

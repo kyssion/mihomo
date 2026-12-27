@@ -390,69 +390,91 @@ func ptr[T any](v T) *T { return &v }
 func persistLocalOverrides(svc *config.ServiceConfig, patch *configSchema, effective *config.General) {
 	if patch.Port != nil {
 		svc.Port = ptr(*patch.Port)
+		svc.MarkOverride("port")
 	}
 	if patch.SocksPort != nil {
 		svc.SocksPort = ptr(*patch.SocksPort)
+		svc.MarkOverride("socks-port")
 	}
 	if patch.RedirPort != nil {
 		svc.RedirPort = ptr(*patch.RedirPort)
+		svc.MarkOverride("redir-port")
 	}
 	if patch.TProxyPort != nil {
 		svc.TProxyPort = ptr(*patch.TProxyPort)
+		svc.MarkOverride("tproxy-port")
 	}
 	if patch.MixedPort != nil {
 		svc.MixedPort = ptr(*patch.MixedPort)
+		svc.MarkOverride("mixed-port")
 	}
 	if patch.Tun != nil {
 		svc.Tun = config.RawTunFromEffective(effective.Tun)
+		svc.MarkOverride("tun")
 	}
 	if patch.TuicServer != nil {
 		svc.TuicServer = config.RawTuicServerFromEffective(effective.TuicServer)
+		svc.MarkOverride("tuic-server")
 	}
 	if patch.ShadowSocksConfig != nil {
 		svc.ShadowSocksConfig = ptr(*patch.ShadowSocksConfig)
+		svc.MarkOverride("ss-config")
 	}
 	if patch.VmessConfig != nil {
 		svc.VmessConfig = ptr(*patch.VmessConfig)
+		svc.MarkOverride("vmess-config")
 	}
 	if patch.AllowLan != nil {
 		svc.AllowLan = ptr(*patch.AllowLan)
+		svc.MarkOverride("allow-lan")
 	}
 	if patch.SkipAuthPrefixes != nil {
 		svc.SkipAuthPrefixes = ptr(*patch.SkipAuthPrefixes)
+		svc.MarkOverride("skip-auth-prefixes")
 	}
 	if patch.LanAllowedIPs != nil {
 		svc.LanAllowedIPs = ptr(*patch.LanAllowedIPs)
+		svc.MarkOverride("lan-allowed-ips")
 	}
 	if patch.LanDisAllowedIPs != nil {
 		svc.LanDisAllowedIPs = ptr(*patch.LanDisAllowedIPs)
+		svc.MarkOverride("lan-disallowed-ips")
 	}
 	if patch.BindAddress != nil {
 		svc.BindAddress = ptr(*patch.BindAddress)
+		svc.MarkOverride("bind-address")
 	}
 	if patch.Mode != nil {
 		svc.Mode = ptr(*patch.Mode)
+		svc.MarkOverride("mode")
 	}
 	if patch.LogLevel != nil {
 		svc.LogLevel = ptr(*patch.LogLevel)
+		svc.MarkOverride("log-level")
 	}
 	if patch.IPv6 != nil {
 		svc.IPv6 = ptr(*patch.IPv6)
+		svc.MarkOverride("ipv6")
 	}
 	if patch.Sniffing != nil {
 		svc.SnifferEnabled = ptr(*patch.Sniffing)
+		svc.MarkOverride("sniffer-enabled")
 		if svc.Sniffer != nil {
 			svc.Sniffer.Enable = *patch.Sniffing
+			svc.MarkOverride("sniffer")
 		}
 	}
 	if patch.TcpConcurrent != nil {
 		svc.TCPConcurrent = ptr(*patch.TcpConcurrent)
+		svc.MarkOverride("tcp-concurrent")
 	}
 	if patch.FindProcessMode != nil {
 		svc.FindProcessMode = ptr(*patch.FindProcessMode)
+		svc.MarkOverride("find-process-mode")
 	}
 	if patch.InterfaceName != nil {
 		svc.Interface = ptr(*patch.InterfaceName)
+		svc.MarkOverride("interface-name")
 	}
 }
 
@@ -536,6 +558,9 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 			err = m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
 				persistLocalOverrides(svc, general, applied)
 			})
+			if err == nil {
+				m.SyncEffectiveRaw()
+			}
 		}
 	}
 	if err != nil {

@@ -495,6 +495,23 @@ type LogStructured struct {
 	Fields  []LogStructuredField `json:"fields"`
 }
 
+func splitStructuredLog(payload string) (string, []LogStructuredField) {
+	fields := []LogStructuredField{}
+	if strings.HasPrefix(payload, "[") {
+		if end := strings.IndexByte(payload, ']'); end > 1 && end <= 40 {
+			module := payload[1:end]
+			if !strings.ContainsAny(module, "\r\n") {
+				rest := strings.TrimSpace(payload[end+1:])
+				if rest != "" {
+					fields = append(fields, LogStructuredField{Key: "module", Value: module})
+					return rest, fields
+				}
+			}
+		}
+	}
+	return payload, fields
+}
+
 func getLogs(w http.ResponseWriter, r *http.Request) {
 	levelText := r.URL.Query().Get("level")
 	if levelText == "" {
@@ -557,15 +574,12 @@ func getLogs(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		} else {
-			newLevel := logM.Type()
-			if newLevel == "warning" {
-				newLevel = "warn"
-			}
+			message, fields := splitStructuredLog(logM.Payload)
 			if err := json.NewEncoder(buf).Encode(LogStructured{
 				Time:    time.Now().Format(time.TimeOnly),
-				Level:   newLevel,
-				Message: logM.Payload,
-				Fields:  []LogStructuredField{},
+				Level:   logM.Type(),
+				Message: message,
+				Fields:  fields,
 			}); err != nil {
 				break
 			}
