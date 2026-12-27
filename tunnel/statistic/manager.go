@@ -2,12 +2,33 @@ package statistic
 
 import (
 	"os"
+	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/xsync"
 	"github.com/metacubex/mihomo/component/memory"
+	C "github.com/metacubex/mihomo/constant"
+
+	"github.com/gofrs/uuid/v5"
 )
+
+const maxRecentClosedConnections = 200
+
+// ClosedConnection is a snapshot of a connection at the time it was closed.
+// It mirrors the TrackerInfo JSON shape and adds closedAt for history views.
+type ClosedConnection struct {
+	UUID          uuid.UUID  `json:"id"`
+	Metadata      C.Metadata `json:"metadata"`
+	Upload        int64      `json:"upload"`
+	Download      int64      `json:"download"`
+	Start         time.Time  `json:"start"`
+	ClosedAt      time.Time  `json:"closedAt"`
+	Chain         C.Chain    `json:"chains"`
+	ProviderChain C.Chain    `json:"providerChains"`
+	Rule          string     `json:"rule"`
+	RulePayload   string     `json:"rulePayload"`
+}
 
 var DefaultManager *Manager
 
@@ -35,6 +56,9 @@ type Manager struct {
 	downloadTotal atomic.Int64
 	pid           int32
 	memory        uint64
+
+	closedMu sync.Mutex
+	closed   []ClosedConnection
 }
 
 func (m *Manager) Join(c Tracker) {
@@ -43,6 +67,59 @@ func (m *Manager) Join(c Tracker) {
 
 func (m *Manager) Leave(c Tracker) {
 	m.connections.Delete(c.ID())
+	info := c.Info()
+	if info == nil {
+		return
+	}
+	closed := ClosedConnection{
+		UUID:          info.UUID,
+		Upload:        info.UploadTotal.Load(),
+		Download:      info.DownloadTotal.Load(),
+		Start:         info.Start,
+		ClosedAt:      time.Now(),
+		Chain:         append(C.Chain(nil), info.Chain...),
+		ProviderChain: append(C.Chain(nil), info.ProviderChain...),
+		Rule:          info.Rule,
+		RulePayload:   info.RulePayload,
+	}
+	if info.Metadata != nil {
+		closed.Metadata = *info.Metadata
+	}
+	m.closedMu.Lock()
+	defer m.closedMu.Unlock()
+	// Some connections can have Close called more than once (for example when
+	// the peer closes while a manual close is in flight); keep only the first
+	// snapshot per connection ID.
+	for i := range m.closed {
+		if m.closed[i].UUID == closed.UUID {
+			return
+		}
+	}
+	m.closed = append(m.closed, closed)
+	if len(m.closed) > maxRecentClosedConnections {
+		m.closed = append([]ClosedConnection(nil), m.closed[len(m.closed)-maxRecentClosedConnections:]...)
+	}
+}
+
+// RecentlyClosed returns recently closed connections, newest first.
+func (m *Manager) RecentlyClosed(limit int) []ClosedConnection {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > maxRecentClosedConnections {
+		limit = maxRecentClosedConnections
+	}
+	m.closedMu.Lock()
+	defer m.closedMu.Unlock()
+	count := len(m.closed)
+	if count > limit {
+		count = limit
+	}
+	result := make([]ClosedConnection, 0, count)
+	for i := len(m.closed) - 1; i >= 0 && len(result) < count; i-- {
+		result = append(result, m.closed[i])
+	}
+	return result
 }
 
 func (m *Manager) Get(id string) (c Tracker) {

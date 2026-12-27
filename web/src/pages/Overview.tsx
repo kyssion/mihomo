@@ -1,8 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  CheckCircle2,
   Cpu,
   Database,
   Eraser,
@@ -15,13 +17,61 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { usePoll, useWebSocket } from '../lib/hooks';
-import { classNames, formatBytes, formatDurationFrom, formatRate } from '../lib/format';
+import { useNow, usePoll, useWebSocket } from '../lib/hooks';
+import { classNames, formatBytes, formatDateTime, formatDurationFrom, formatRate, formatRelative } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Segmented, Spinner, SwitchRow } from '../components/ui';
 import { CurrentSelectionBar } from '../components/CurrentSelectionBar';
 import { TrafficChart, type TrafficPoint } from '../components/TrafficChart';
-import type { ConnectionsSnapshot, MemoryData, Mode, ProxyControlStatus, TrafficData, TrackerInfo } from '../types';
+import type {
+  ConfigSummary,
+  ConnectionsSnapshot,
+  HealthReport,
+  MemoryData,
+  Mode,
+  ProxyControlStatus,
+  TopStats,
+  TrafficData,
+  TrafficHistoryResponse,
+  TrackerInfo,
+} from '../types';
+
+type TrafficRange = '60' | '300' | '1800' | '3600';
+type TopTab = 'domains' | 'proxies' | 'rules';
+
+const TRAFFIC_RANGE_LABELS: Record<TrafficRange, string> = {
+  '60': '60 秒',
+  '300': '5 分钟',
+  '1800': '30 分钟',
+  '3600': '1 小时',
+};
+
+const TRAFFIC_RANGE_OPTIONS: Array<{ value: TrafficRange; label: string }> = [
+  { value: '60', label: '60 秒' },
+  { value: '300', label: '5 分钟' },
+  { value: '1800', label: '30 分钟' },
+  { value: '3600', label: '1 小时' },
+];
+
+function severityTone(severity: string): 'danger' | 'warning' | 'info' {
+  if (severity === 'error') return 'danger';
+  if (severity === 'warning') return 'warning';
+  return 'info';
+}
+
+function healthTone(status: string | undefined): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status === 'ok') return 'success';
+  if (status === 'warning') return 'warning';
+  if (status === 'error') return 'danger';
+  return 'neutral';
+}
+
+function healthLabel(status: string | undefined): string {
+  if (status === 'ok') return '正常';
+  if (status === 'warning') return '有警告';
+  if (status === 'error') return '有错误';
+  return '未知';
+}
 
 function chainDisplay(chains: string[] | null | undefined): string {
   const parts = (chains ?? []).filter(Boolean);
@@ -33,16 +83,48 @@ export function OverviewPage() {
   const { config, patchConfig, toast, version } = useApp();
   const [traffic, setTraffic] = useState<TrafficData>({ up: 0, down: 0, upTotal: 0, downTotal: 0 });
   const [history, setHistory] = useState<TrafficPoint[]>([]);
+  const [trafficRange, setTrafficRange] = useState<TrafficRange>('60');
+  const [topTab, setTopTab] = useState<TopTab>('domains');
   const [memory, setMemory] = useState<MemoryData>({ inuse: 0, oslimit: 0 });
   const [busy, setBusy] = useState<string | null>(null);
+  const now = useNow(1000);
 
   const trafficStatus = useWebSocket<TrafficData>(
     '/traffic',
-    useCallback((data) => {
-      setTraffic(data);
-      setHistory((prev) => [...prev.slice(-59), { down: data.down, up: data.up }]);
-    }, []),
+    useCallback(
+      (data) => {
+        setTraffic(data);
+        if (trafficRange === '60') {
+          setHistory((prev) => [...prev.slice(-59), { down: data.down, up: data.up }]);
+        }
+      },
+      [trafficRange],
+    ),
   );
+
+  useEffect(() => {
+    let active = true;
+    const loadHistory = async () => {
+      try {
+        const res = await api.get<TrafficHistoryResponse>(`/traffic/history?range=${trafficRange}`);
+        if (!active) return;
+        setHistory((res.points ?? []).map((point) => ({ up: point.up, down: point.down })));
+      } catch {
+        // keep current chart data
+      }
+    };
+    void loadHistory();
+    if (trafficRange === '60') {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(() => void loadHistory(), 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [trafficRange]);
 
   const memoryStatus = useWebSocket<MemoryData>(
     '/memory',
@@ -51,8 +133,15 @@ export function OverviewPage() {
 
   const connections = usePoll(() => api.get<ConnectionsSnapshot>('/connections'), 3000);
   const proxyControl = usePoll<ProxyControlStatus>(() => api.get<ProxyControlStatus>('/configs/proxy'), 3000);
+  const summaryPoll = usePoll<ConfigSummary>(() => api.get<ConfigSummary>('/configs/summary'), 15000);
+  const healthPoll = usePoll<HealthReport>(() => api.get<HealthReport>('/configs/health'), 15000);
+  const topPoll = usePoll<TopStats>(() => api.get<TopStats>('/overview/top?limit=5'), 15000);
   const proxyPaused = proxyControl.data?.paused ?? false;
   const proxyStatusReady = proxyControl.data !== undefined;
+  const summary = summaryPoll.data;
+  const health = healthPoll.data;
+  const topStats = topPoll.data;
+  const healthWarnings = health?.warnings ?? [];
 
   const snapshot = connections.data;
   const connectionCount = snapshot?.connections?.length ?? 0;
@@ -78,6 +167,8 @@ export function OverviewPage() {
       proxyControl.setData(result);
       toast(enabled ? '代理已启动' : '代理已暂停，控制面保持在线', enabled ? 'success' : 'info');
       connections.refresh();
+      healthPoll.refresh();
+      summaryPoll.refresh();
     } catch (err) {
       toast((err as Error).message || '切换代理状态失败', 'error');
     } finally {
@@ -98,6 +189,14 @@ export function OverviewPage() {
     }
   };
 
+  const refreshOverview = () => {
+    connections.refresh();
+    summaryPoll.refresh();
+    healthPoll.refresh();
+    topPoll.refresh();
+    toast('已刷新概览数据', 'info');
+  };
+
   const tun = config?.tun;
   const mode = config?.mode ?? 'rule';
   const totalUp = traffic.upTotal || snapshot?.uploadTotal || 0;
@@ -110,6 +209,17 @@ export function OverviewPage() {
     { label: 'Redir', value: config?.['redir-port'] },
     { label: 'TProxy', value: config?.['tproxy-port'] },
   ];
+
+  const summaryItems = [
+    { label: '代理节点', value: summary?.proxyCount, hint: '独立节点' },
+    { label: '策略组', value: summary?.proxyGroupCount, hint: 'Proxy Group' },
+    { label: '规则', value: summary?.ruleCount, hint: summary?.disabledRuleCount ? `已禁用 ${summary.disabledRuleCount}` : '全部启用' },
+    { label: 'Provider', value: summary?.providerCount, hint: `代理 ${summary?.proxyProviderCount ?? 0} / 规则 ${summary?.ruleProviderCount ?? 0}` },
+    { label: '监听 / 子规则', value: summary ? (summary.listenerCount ?? 0) + (summary.subRuleCount ?? 0) : undefined, hint: `监听 ${summary?.listenerCount ?? 0} / 子规则组 ${summary?.subRuleCount ?? 0}` },
+    { label: '配置源', value: summary?.configSourceCount, hint: summary?.activeConfigSource ? `当前 ${summary.activeConfigSource}` : '—' },
+  ];
+
+  const visibleWarnings = healthWarnings.slice(0, 5);
 
   return (
     <div className="page-stack">
@@ -186,7 +296,9 @@ export function OverviewPage() {
           <div className="stat-body">
             <span className="stat-label">内存占用</span>
             <strong className="stat-value">{formatBytes(memory.inuse, 1)}</strong>
-            <span className="stat-sub">RSS 实时统计</span>
+            <span className="stat-sub">
+              运行时长 {version?.startedAt ? formatDurationFrom(version.startedAt, now) : '—'}
+            </span>
           </div>
         </div>
       </div>
@@ -194,11 +306,18 @@ export function OverviewPage() {
       <div className="grid-main-side">
         <Card
           title="实时流量"
-          subtitle="最近 60 秒上下行速率"
+          subtitle={`最近 ${TRAFFIC_RANGE_LABELS[trafficRange]}上下行速率`}
           actions={
-            <div className="stream-state">
-              <span className={trafficStatus === 'open' ? 'dot dot-green' : 'dot dot-amber'} />
-              <span>{trafficStatus === 'open' ? '实时连接中' : '重连中…'}</span>
+            <div className="traffic-card-actions">
+              <Segmented<TrafficRange>
+                value={trafficRange}
+                options={TRAFFIC_RANGE_OPTIONS}
+                onChange={setTrafficRange}
+              />
+              <div className="stream-state">
+                <span className={trafficStatus === 'open' ? 'dot dot-green' : 'dot dot-amber'} />
+                <span>{trafficStatus === 'open' ? '实时连接中' : '重连中…'}</span>
+              </div>
             </div>
           }
         >
@@ -265,6 +384,154 @@ export function OverviewPage() {
 
       <div className="grid-main-side">
         <Card
+          title={
+            <span className="title-with-icon">
+              配置体检
+              <Badge tone={healthTone(health?.status)}>{healthLabel(health?.status)}</Badge>
+            </span>
+          }
+          subtitle={
+            health
+              ? `最近检查 ${formatDateTime(health.checkedAt)} · 共 ${healthWarnings.length} 条提示`
+              : '聚合配置源、Provider、监听端口、TUN 与 Geo 数据检查'
+          }
+          actions={
+            <div className="card-actions">
+              <a className="btn btn-ghost btn-sm" href="#/diagnostics">
+                完整体检
+              </a>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  healthPoll.refresh();
+                  summaryPoll.refresh();
+                }}
+              >
+                <RefreshCcw size={14} />
+                刷新
+              </button>
+            </div>
+          }
+        >
+          <div className="overview-summary-grid">
+            {summaryItems.map((item) => (
+              <div className="overview-summary-item" key={item.label}>
+                <span className="muted">{item.label}</span>
+                <strong>{item.value === undefined ? '—' : item.value.toLocaleString()}</strong>
+                <span className="overview-summary-hint">{item.hint}</span>
+              </div>
+            ))}
+          </div>
+          {healthWarnings.length === 0 ? (
+            <div className="health-ok">
+              <CheckCircle2 size={16} />
+              <span>{health ? '未发现配置或运行异常' : '正在加载体检结果…'}</span>
+            </div>
+          ) : (
+            <div className="health-warning-list">
+              {visibleWarnings.map((warning, index) => (
+                <div className={`health-warning-item health-warning-${warning.severity}`} key={`${warning.title}-${index}`}>
+                  <div className="health-warning-head">
+                    <AlertTriangle size={15} />
+                    <strong>{warning.title}</strong>
+                    <Badge tone={severityTone(warning.severity)}>{warning.category}</Badge>
+                    {warning.time && <span className="muted">{formatRelative(warning.time)}</span>}
+                  </div>
+                  <p>{warning.message}</p>
+                  <div className="health-warning-foot">
+                    {warning.target && <span className="mono muted">{warning.target}</span>}
+                    {warning.action && warning.action.startsWith('#') && (
+                      <a className="link-btn" href={warning.action}>
+                        前往处理
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {healthWarnings.length > visibleWarnings.length && (
+                <a className="link-btn" href="#/diagnostics">
+                  还有 {healthWarnings.length - visibleWarnings.length} 条提示，查看完整体检 →
+                </a>
+              )}
+            </div>
+          )}
+        </Card>
+
+        <Card
+          title="Top 统计"
+          subtitle={topStats?.updatedAt ? `更新于 ${formatDateTime(topStats.updatedAt)}` : '统计活跃连接的流量与规则命中'}
+          actions={
+            <Segmented<TopTab>
+              value={topTab}
+              options={[
+                { value: 'domains', label: '域名' },
+                { value: 'proxies', label: '代理' },
+                { value: 'rules', label: '规则' },
+              ]}
+              onChange={setTopTab}
+            />
+          }
+        >
+          {topTab === 'domains' && (
+            (topStats?.topDomains ?? []).length === 0 ? (
+              <EmptyState title="暂无域名统计" description="产生代理流量后会按目标域名聚合。" />
+            ) : (
+              <div className="top-stat-list">
+                {(topStats?.topDomains ?? []).map((item, index) => (
+                  <div className="top-stat-row" key={item.name}>
+                    <span className="top-stat-rank">{index + 1}</span>
+                    <div className="top-stat-main">
+                      <span className="mono ellipsis" title={item.name}>{item.name}</span>
+                      <span className="muted">{item.connections} 个连接 · ↑ {formatBytes(item.upload)} / ↓ {formatBytes(item.download)}</span>
+                    </div>
+                    <strong className="mono">{formatBytes(item.total)}</strong>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+          {topTab === 'proxies' && (
+            (topStats?.topProxies ?? []).length === 0 ? (
+              <EmptyState title="暂无代理统计" description="产生代理流量后会按代理线路聚合。" />
+            ) : (
+              <div className="top-stat-list">
+                {(topStats?.topProxies ?? []).map((item, index) => (
+                  <div className="top-stat-row" key={item.name}>
+                    <span className="top-stat-rank">{index + 1}</span>
+                    <div className="top-stat-main">
+                      <span className="ellipsis" title={item.name}>{item.name}</span>
+                      <span className="muted">{item.connections} 个连接 · ↑ {formatBytes(item.upload)} / ↓ {formatBytes(item.download)}</span>
+                    </div>
+                    <strong className="mono">{formatBytes(item.total)}</strong>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+          {topTab === 'rules' && (
+            (topStats?.topRules ?? []).length === 0 ? (
+              <EmptyState title="暂无规则命中" description="流量匹配规则后会显示命中排名。" />
+            ) : (
+              <div className="top-stat-list">
+                {(topStats?.topRules ?? []).map((item, index) => (
+                  <a className="top-stat-row top-stat-link" key={`${item.index}-${item.rule}`} href={`#/rules?search=${encodeURIComponent(item.target)}`}>
+                    <span className="top-stat-rank">{index + 1}</span>
+                    <div className="top-stat-main">
+                      <span className="mono ellipsis" title={item.rule}>{item.rule}</span>
+                      <span className="muted">目标 {item.target} · 命中 {item.hits.toLocaleString()} / 未命中 {item.misses.toLocaleString()}</span>
+                    </div>
+                    <strong className="mono">{item.hits.toLocaleString()}</strong>
+                  </a>
+                ))}
+              </div>
+            )
+          )}
+        </Card>
+      </div>
+
+      <div className="grid-main-side">
+        <Card
           title="最近连接"
           subtitle={`共 ${connectionCount} 条活动连接`}
           actions={
@@ -299,7 +566,7 @@ export function OverviewPage() {
                     <span className="mono muted">
                       ↑ {formatBytes(item.upload)} · ↓ {formatBytes(item.download)}
                     </span>
-                    <span className="muted">{formatDurationFrom(item.start)}</span>
+                    <span className="muted">{formatDurationFrom(item.start, now)}</span>
                   </div>
                 </div>
               ))}
@@ -328,6 +595,31 @@ export function OverviewPage() {
               <div className="info-cell">
                 <span>IPv6</span>
                 <strong>{config?.ipv6 ? '开启' : '关闭'}</strong>
+              </div>
+              <div className="info-cell">
+                <span>版本</span>
+                <strong className="mono">v{version?.version ?? '—'}</strong>
+              </div>
+              <div className="info-cell">
+                <span>系统 / 架构</span>
+                <strong className="mono">
+                  {version?.os ? `${version.os}/${version.arch}` : '—'}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>启动时间</span>
+                <strong>{formatDateTime(version?.startedAt)}</strong>
+              </div>
+              <div className="info-cell">
+                <span>运行时长</span>
+                <strong>{version?.startedAt ? formatDurationFrom(version.startedAt, now) : '—'}</strong>
+              </div>
+              <div className="info-cell">
+                <span>Go / PID</span>
+                <strong className="mono">
+                  {version?.goVersion ?? '—'}
+                  {version?.pid ? ` · ${version.pid}` : ''}
+                </strong>
               </div>
             </div>
             <div className="port-list">
@@ -370,10 +662,7 @@ export function OverviewPage() {
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy !== null}
-                onClick={() => {
-                  connections.refresh();
-                  toast('已刷新连接列表', 'info');
-                }}
+                onClick={refreshOverview}
               >
                 <RefreshCcw size={15} /> 刷新状态
               </button>
@@ -382,6 +671,7 @@ export function OverviewPage() {
               <Sparkles size={14} />
               <span>
                 当前内核版本 <strong>v{version?.version ?? '—'}</strong>
+                {version?.os ? ` · ${version.os}/${version.arch}` : ''}
               </span>
             </div>
           </Card>

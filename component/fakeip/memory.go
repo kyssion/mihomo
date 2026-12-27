@@ -65,6 +65,15 @@ func (m *memoryStore) CloneTo(store store) {
 	}
 }
 
+func (m *memoryStore) Entries() []Entry {
+	entries := make([]Entry, 0)
+	m.cacheIP.Range(func(host string, ip netip.Addr) bool {
+		entries = append(entries, Entry{Host: host, IP: ip})
+		return true
+	})
+	return entries
+}
+
 // FlushFakeIP implements store.FlushFakeIP
 func (m *memoryStore) FlushFakeIP() error {
 	m.cacheIP.Clear()

@@ -132,6 +132,20 @@ func (c *LruCache[K, V]) GetWithExpire(key K) (V, time.Time, bool) {
 	return el.value, time.Unix(el.expires, 0), true
 }
 
+// Range iterates over all cached entries from least to most recently used.
+// Returning false from f stops the iteration.
+func (c *LruCache[K, V]) Range(f func(K, V) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for e := c.lru.Front(); e != nil; e = e.Next() {
+		elm := e.Value
+		if !f(elm.key, elm.value) {
+			return
+		}
+	}
+}
+
 // Exist returns if key exist in cache but not put item to the head of linked list
 func (c *LruCache[K, V]) Exist(key K) bool {
 	c.mu.Lock()

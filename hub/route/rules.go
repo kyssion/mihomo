@@ -1,9 +1,13 @@
 package route
 
 import (
+	"strconv"
 	"time"
 
+	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub/configmanager"
+	RW "github.com/metacubex/mihomo/rules/wrapper"
 	"github.com/metacubex/mihomo/tunnel"
 
 	"github.com/metacubex/chi"
@@ -12,10 +16,12 @@ import (
 )
 
 func ruleRouter() http.Handler {
+	startRuleWindowTracker()
 	r := chi.NewRouter()
 	r.Get("/", getRules)
 	if !embedMode { // disallow update/patch rules in embed mode
 		r.Patch("/disable", disableRules)
+		r.Delete("/disable", resetDisabledRules)
 		r.Post("/reset", resetRuleStats)
 	}
 	return r
@@ -33,18 +39,40 @@ type Rule struct {
 }
 
 type RuleExtra struct {
-	Disabled  bool      `json:"disabled"`
-	HitCount  uint64    `json:"hitCount"`
-	HitAt     time.Time `json:"hitAt"`
-	MissCount uint64    `json:"missCount"`
-	MissAt    time.Time `json:"missAt"`
+	Disabled     bool      `json:"disabled"`
+	HitCount     uint64    `json:"hitCount"`
+	HitAt        time.Time `json:"hitAt"`
+	MissCount    uint64    `json:"missCount"`
+	MissAt       time.Time `json:"missAt"`
+	WindowHits   uint64    `json:"windowHits,omitempty"`
+	WindowMisses uint64    `json:"windowMisses,omitempty"`
+}
+
+func ruleSize(rule constant.Rule) int {
+	if rule.RuleType() == constant.GEOIP || rule.RuleType() == constant.GEOSITE {
+		if group, ok := rule.(constant.RuleGroup); ok {
+			return group.GetRecodeSize()
+		}
+	}
+	return -1
 }
 
 func getRules(w http.ResponseWriter, r *http.Request) {
+	window := 0
+	if windowStr := r.URL.Query().Get("window"); windowStr != "" {
+		parsed, err := strconv.Atoi(windowStr)
+		if err != nil || parsed < 0 || parsed > ruleWindowMaxSeconds {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, newError("window must be between 0 and 300 seconds"))
+			return
+		}
+		window = parsed
+	}
+
 	rawRules := tunnel.Rules()
 	rules := make([]Rule, 0, len(rawRules))
 	for index, rule := range rawRules {
-		r := Rule{
+		item := Rule{
 			Index:   index,
 			Type:    rule.RuleType().String(),
 			Payload: rule.Payload(),
@@ -52,24 +80,42 @@ func getRules(w http.ResponseWriter, r *http.Request) {
 			Size:    -1,
 		}
 		if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
-			r.Extra = &RuleExtra{
+			extra := &RuleExtra{
 				Disabled:  ruleWrapper.IsDisabled(),
 				HitCount:  ruleWrapper.HitCount(),
 				HitAt:     ruleWrapper.HitAt(),
 				MissCount: ruleWrapper.MissCount(),
 				MissAt:    ruleWrapper.MissAt(),
 			}
+			if window > 0 {
+				extra.WindowHits, extra.WindowMisses = ruleWindowTrackerInstance.windowFor(ruleWindowKey(index, rule), window)
+			}
+			item.Extra = extra
 			rule = ruleWrapper.Unwrap() // unwrap RuleWrapper
 		}
-		if rule.RuleType() == constant.GEOIP || rule.RuleType() == constant.GEOSITE {
-			r.Size = rule.(constant.RuleGroup).GetRecodeSize()
-		}
-		rules = append(rules, r)
+		item.Size = ruleSize(rule)
+		rules = append(rules, item)
+	}
 
+	subRuleGroups := make(map[string][]Rule)
+	for name, rawSubRules := range tunnel.SubRules() {
+		items := make([]Rule, 0, len(rawSubRules))
+		for index, rule := range rawSubRules {
+			items = append(items, Rule{
+				Index:   index,
+				Type:    rule.RuleType().String(),
+				Payload: rule.Payload(),
+				Proxy:   rule.Adapter(),
+				Size:    ruleSize(rule),
+			})
+		}
+		subRuleGroups[name] = items
 	}
 
 	render.JSON(w, r, render.M{
-		"rules": rules,
+		"rules":    rules,
+		"subRules": subRuleGroups,
+		"window":   window,
 	})
 }
 
@@ -94,16 +140,66 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 
 	if len(payload) != 0 {
 		rules := tunnel.Rules()
+		// Compute the persisted key set before mutating runtime state so a
+		// persistence failure does not leave memory and service.yaml diverged.
+		keys := make([]string, 0)
+		seen := make(map[string]struct{})
+		for index, rule := range rules {
+			ruleWrapper, ok := rule.(constant.RuleWrapper)
+			if !ok {
+				continue
+			}
+			disabled := ruleWrapper.IsDisabled()
+			if next, exists := payload[index]; exists {
+				disabled = next
+			}
+			if !disabled {
+				continue
+			}
+			key := RW.RuleKey(rule)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+		}
+		if m := configmanager.Current(); m != nil {
+			if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
+				svc.DisabledRules = keys
+			}); err != nil {
+				render.Status(r, http.StatusInternalServerError)
+				render.JSON(w, r, newError(err.Error()))
+				return
+			}
+		}
 		for index, disabled := range payload {
 			if index < 0 || index >= len(rules) {
 				continue
 			}
-			rule := rules[index]
-			if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
+			if ruleWrapper, ok := rules[index].(constant.RuleWrapper); ok {
 				ruleWrapper.SetDisabled(disabled)
 			}
 		}
 	}
 
+	render.NoContent(w, r)
+}
+
+// resetDisabledRules re-enables all rules and clears persisted disabled keys.
+func resetDisabledRules(w http.ResponseWriter, r *http.Request) {
+	if m := configmanager.Current(); m != nil {
+		if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
+			svc.DisabledRules = nil
+		}); err != nil {
+			render.Status(r, http.StatusInternalServerError)
+			render.JSON(w, r, newError(err.Error()))
+			return
+		}
+	}
+	for _, rule := range tunnel.Rules() {
+		if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
+			ruleWrapper.SetDisabled(false)
+		}
+	}
 	render.NoContent(w, r)
 }

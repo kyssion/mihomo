@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/constant"
@@ -61,6 +62,33 @@ func (pt ProviderType) String() string {
 	default:
 		return "Unknown"
 	}
+}
+
+// HealthCheckStatus reports progress and results of a provider health check
+// run.
+type HealthCheckStatus struct {
+	Running    bool       `json:"running"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Total      int        `json:"total"`
+	Completed  int        `json:"completed"`
+	Success    int        `json:"success"`
+	Failed     int        `json:"failed"`
+}
+
+// ProviderStatus reports provider fetch/update status. LastError is cleared
+// after a successful update; LastSuccessAt is retained for diagnostics.
+type ProviderStatus struct {
+	LastError     string             `json:"lastError,omitempty"`
+	LastErrorAt   *time.Time         `json:"lastErrorAt,omitempty"`
+	LastSuccessAt *time.Time         `json:"lastSuccessAt,omitempty"`
+	HealthCheck   *HealthCheckStatus `json:"healthCheck,omitempty"`
+}
+
+// StatusProvider is implemented by providers that expose fetch and health
+// check status.
+type StatusProvider interface {
+	Status() ProviderStatus
 }
 
 // Provider interface

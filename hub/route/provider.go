@@ -2,9 +2,11 @@ package route
 
 import (
 	"context"
+	"strings"
 
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/hub/configmanager"
 	"github.com/metacubex/mihomo/tunnel"
 
 	"github.com/metacubex/chi"
@@ -16,6 +18,8 @@ import (
 func proxyProviderRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getProviders)
+	r.Get("/config/{providerName}", getProxyProviderConfig)
+	r.Put("/config/{providerName}", updateProxyProviderConfig)
 
 	r.Route("/{providerName}", func(r chi.Router) {
 		r.Use(parseProviderName, findProviderByName)
@@ -25,6 +29,64 @@ func proxyProviderRouter() http.Handler {
 		r.Mount("/", proxyProviderProxyRouter())
 	})
 	return r
+}
+
+func getProxyProviderConfig(w http.ResponseWriter, r *http.Request) {
+	handleProviderConfigGet(w, r, "proxy", getEscapeParam(r, "providerName"))
+}
+
+func updateProxyProviderConfig(w http.ResponseWriter, r *http.Request) {
+	handleProviderConfigUpdate(w, r, "proxy", getEscapeParam(r, "providerName"))
+}
+
+func handleProviderConfigGet(w http.ResponseWriter, r *http.Request, kind, name string) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	info, err := m.GetProviderConfig(kind, name)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		render.Status(r, status)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, info)
+}
+
+type providerConfigUpdateRequest struct {
+	Config map[string]any `json:"config"`
+}
+
+func handleProviderConfigUpdate(w http.ResponseWriter, r *http.Request, kind, name string) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	var req providerConfigUpdateRequest
+	if err := render.DecodeJSON(r.Body, &req); err != nil || req.Config == nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	info, applied, err := m.UpdateProviderConfig(r.Context(), kind, name, req.Config)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{
+		"status":  "ok",
+		"applied": applied,
+		"source":  info,
+	})
 }
 
 func proxyProviderProxyRouter() http.Handler {
@@ -113,11 +175,21 @@ func findProviderProxyByName(next http.Handler) http.Handler {
 func ruleProviderRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getRuleProviders)
+	r.Get("/config/{name}", getRuleProviderConfig)
+	r.Put("/config/{name}", updateRuleProviderConfig)
 	r.Route("/{name}", func(r chi.Router) {
 		r.Use(parseRuleProviderName, findRuleProviderByName)
 		r.Put("/", updateRuleProvider)
 	})
 	return r
+}
+
+func getRuleProviderConfig(w http.ResponseWriter, r *http.Request) {
+	handleProviderConfigGet(w, r, "rule", getEscapeParam(r, "name"))
+}
+
+func updateRuleProviderConfig(w http.ResponseWriter, r *http.Request) {
+	handleProviderConfigUpdate(w, r, "rule", getEscapeParam(r, "name"))
 }
 
 func getRuleProviders(w http.ResponseWriter, r *http.Request) {

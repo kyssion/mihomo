@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api, proxyPath } from '../lib/api';
 import { useLocalStorage, usePoll } from '../lib/hooks';
+import { getHashQueryParam } from '../lib/navigation';
 import {
   classNames,
   delayLevel,
@@ -46,10 +47,10 @@ const GROUP_META: Record<string, { label: string; icon: typeof ListChecks; tone:
 
 export function ProxiesPage() {
   const { toast } = useApp();
-  const [search, setSearch] = useState('');
-  const [proxySearch, setProxySearch] = useState('');
+  const [search, setSearch] = useState(() => getHashQueryParam('search'));
+  const [proxySearch, setProxySearch] = useState(() => getHashQueryParam('search'));
   const [showHidden, setShowHidden] = useState(false);
-  const [showAllProxies, setShowAllProxies] = useState(false);
+  const [showAllProxies, setShowAllProxies] = useState(() => !!getHashQueryParam('search'));
   const [delays, setDelays] = useState<Record<string, number>>({});
   const [localNow, setLocalNow] = useState<Record<string, string>>({});
   const [testing, setTesting] = useState<Record<string, boolean>>({});

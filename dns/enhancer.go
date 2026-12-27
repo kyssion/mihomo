@@ -3,9 +3,11 @@ package dns
 import (
 	"errors"
 	"net/netip"
+	"sort"
 
 	"github.com/metacubex/mihomo/common/lru"
 	"github.com/metacubex/mihomo/component/fakeip"
+	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 )
 
@@ -19,6 +21,44 @@ type ResolverEnhancer struct {
 	fakeIPDisableMapping bool
 	mapping              *lru.LruCache[netip.Addr, string]
 	useHosts             bool
+}
+
+// FakeIPEntry is one current Fake-IP host mapping for API display.
+type FakeIPEntry struct {
+	Host   string `json:"host"`
+	IP     string `json:"ip"`
+	Family string `json:"family"`
+}
+
+// ListFakeIP returns all Fake-IP mappings currently held by the active
+// resolver enhancer (from its memory or persistent pool store).
+func ListFakeIP() []FakeIPEntry {
+	mapper, ok := resolver.DefaultHostMapper.(*ResolverEnhancer)
+	if !ok || mapper == nil {
+		return nil
+	}
+	entries := make([]FakeIPEntry, 0)
+	appendPool := func(pool *fakeip.Pool, family string) {
+		if pool == nil {
+			return
+		}
+		for _, entry := range pool.Entries() {
+			entries = append(entries, FakeIPEntry{
+				Host:   entry.Host,
+				IP:     entry.IP.String(),
+				Family: family,
+			})
+		}
+	}
+	appendPool(mapper.fakeIPPool, "ipv4")
+	appendPool(mapper.fakeIPPool6, "ipv6")
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Host == entries[j].Host {
+			return entries[i].IP < entries[j].IP
+		}
+		return entries[i].Host < entries[j].Host
+	})
+	return entries
 }
 
 func (h *ResolverEnhancer) FakeIPEnabled() bool {

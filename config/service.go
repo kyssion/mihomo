@@ -15,6 +15,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
+	RW "github.com/metacubex/mihomo/rules/wrapper"
 	T "github.com/metacubex/mihomo/tunnel"
 )
 
@@ -97,6 +98,10 @@ type ServiceConfig struct {
 	// config source. It prevents startup migration from re-freezing them from
 	// the local Clash config.
 	FollowSource []string `yaml:"follow-source,omitempty" json:"follow-source,omitempty"`
+
+	// DisabledRules stores stable rule keys that should stay disabled across
+	// config reloads and restarts.
+	DisabledRules []string `yaml:"disabled-rules,omitempty" json:"disabled-rules,omitempty"`
 
 	// Optional local overrides for host-level / inbound settings.
 	// When omitted (nil), the value from the active Clash YAML is used.
@@ -835,7 +840,14 @@ func ParseWithService(buf []byte, svc *ServiceConfig) (*Config, error) {
 	if svc != nil {
 		svc.ApplyToRaw(rawCfg)
 	}
-	return ParseRawConfig(rawCfg)
+	cfg, err := ParseRawConfig(rawCfg)
+	if err != nil {
+		return nil, err
+	}
+	if svc != nil && len(svc.DisabledRules) > 0 {
+		RW.ApplyDisabled(cfg.Rules, svc.DisabledRules)
+	}
+	return cfg, nil
 }
 
 // SourceTimeout returns the effective timeout for a config source.

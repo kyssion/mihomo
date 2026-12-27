@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -108,6 +109,7 @@ func SetUIPath(path string) {
 }
 
 func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
+	startOverviewBackgroundTasks()
 	r := chi.NewRouter()
 	cors.Apply(r)
 	if isDebug {
@@ -128,8 +130,10 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
 		r.Get("/", hello)
 		r.Get("/logs", getLogs)
 		r.Get("/traffic", traffic)
+		r.Get("/traffic/history", getTrafficHistory)
 		r.Get("/memory", memory)
 		r.Get("/version", version)
+		r.Get("/overview/top", getTopStats)
 		r.Mount("/configs", configRouter())
 		r.Mount("/service", serviceRouter())
 		r.Mount("/config-sources", configSourceRouter())
@@ -600,5 +604,14 @@ func getLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func version(w http.ResponseWriter, r *http.Request) {
-	render.JSON(w, r, render.M{"meta": C.Meta, "version": C.Version})
+	render.JSON(w, r, render.M{
+		"meta":      C.Meta,
+		"version":   C.Version,
+		"os":        runtime.GOOS,
+		"arch":      runtime.GOARCH,
+		"goVersion": runtime.Version(),
+		"pid":       os.Getpid(),
+		"startedAt": processStartTime.Format(time.RFC3339),
+		"uptime":    int64(time.Since(processStartTime).Seconds()),
+	})
 }

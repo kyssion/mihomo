@@ -33,14 +33,17 @@ type RulePayload struct {
 }
 
 type providerForApi struct {
-	Behavior    string    `json:"behavior"`
-	Format      string    `json:"format"`
-	Name        string    `json:"name"`
-	RuleCount   int       `json:"ruleCount"`
-	Type        string    `json:"type"`
-	VehicleType string    `json:"vehicleType"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-	Payload     []string  `json:"payload,omitempty"`
+	Behavior      string     `json:"behavior"`
+	Format        string     `json:"format"`
+	Name          string     `json:"name"`
+	RuleCount     int        `json:"ruleCount"`
+	Type          string     `json:"type"`
+	VehicleType   string     `json:"vehicleType"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	Payload       []string   `json:"payload,omitempty"`
+	LastError     string     `json:"lastError,omitempty"`
+	LastErrorAt   *time.Time `json:"lastErrorAt,omitempty"`
+	LastSuccessAt *time.Time `json:"lastSuccessAt,omitempty"`
 }
 
 type ruleStrategy interface {
@@ -104,16 +107,29 @@ func (rp *ruleSetProvider) Update() error {
 	return err
 }
 
+func (rp *ruleSetProvider) Status() P.ProviderStatus {
+	fs := rp.Fetcher.Status()
+	return P.ProviderStatus{
+		LastError:     fs.LastError,
+		LastErrorAt:   fs.LastErrorAt,
+		LastSuccessAt: fs.LastSuccessAt,
+	}
+}
+
 func (rp *ruleSetProvider) MarshalJSON() ([]byte, error) {
+	status := rp.Status()
 	return json.Marshal(
 		providerForApi{
-			Behavior:    rp.behavior.String(),
-			Format:      rp.format.String(),
-			Name:        rp.Fetcher.Name(),
-			RuleCount:   rp.strategy.Count(),
-			Type:        rp.Type().String(),
-			UpdatedAt:   rp.UpdatedAt(),
-			VehicleType: rp.VehicleType().String(),
+			Behavior:      rp.behavior.String(),
+			Format:        rp.format.String(),
+			Name:          rp.Fetcher.Name(),
+			RuleCount:     rp.strategy.Count(),
+			Type:          rp.Type().String(),
+			UpdatedAt:     rp.UpdatedAt(),
+			VehicleType:   rp.VehicleType().String(),
+			LastError:     status.LastError,
+			LastErrorAt:   status.LastErrorAt,
+			LastSuccessAt: status.LastSuccessAt,
 		})
 }
 
@@ -306,16 +322,23 @@ func (i *inlineProvider) VehicleType() P.VehicleType {
 	return P.Inline
 }
 
+func (i *inlineProvider) Status() P.ProviderStatus {
+	updated := i.updateAt
+	return P.ProviderStatus{LastSuccessAt: &updated}
+}
+
 func (i *inlineProvider) MarshalJSON() ([]byte, error) {
+	status := i.Status()
 	return json.Marshal(
 		providerForApi{
-			Behavior:    i.behavior.String(),
-			Name:        i.Name(),
-			RuleCount:   i.strategy.Count(),
-			Type:        i.Type().String(),
-			VehicleType: i.VehicleType().String(),
-			UpdatedAt:   i.updateAt,
-			Payload:     i.payload,
+			Behavior:      i.behavior.String(),
+			Name:          i.Name(),
+			RuleCount:     i.strategy.Count(),
+			Type:          i.Type().String(),
+			VehicleType:   i.VehicleType().String(),
+			UpdatedAt:     i.updateAt,
+			Payload:       i.payload,
+			LastSuccessAt: status.LastSuccessAt,
 		})
 }
 

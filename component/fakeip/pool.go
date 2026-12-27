@@ -3,6 +3,7 @@ package fakeip
 import (
 	"errors"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 
@@ -37,6 +38,34 @@ type Pool struct {
 	mux     sync.Mutex
 	ipnet   netip.Prefix
 	store   store
+}
+
+// Entry is a single host -> fake IP mapping.
+type Entry struct {
+	Host string
+	IP   netip.Addr
+}
+
+// Entries returns all current fake IP mappings in the pool. The result is
+// sorted by host and then IP for stable display.
+func (p *Pool) Entries() []Entry {
+	if p == nil || p.store == nil {
+		return nil
+	}
+	var entries []Entry
+	switch store := p.store.(type) {
+	case *memoryStore:
+		entries = store.Entries()
+	case *cachefileStore:
+		entries = store.Entries()
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Host == entries[j].Host {
+			return entries[i].IP.String() < entries[j].IP.String()
+		}
+		return entries[i].Host < entries[j].Host
+	})
+	return entries
 }
 
 // Lookup return a fake ip with host
@@ -88,6 +117,9 @@ func (p *Pool) IPNet() netip.Prefix {
 
 // CloneFrom clone cache from old pool
 func (p *Pool) CloneFrom(o *Pool) {
+	if p == o || o == nil {
+		return
+	}
 	p.mux.Lock()
 	defer p.mux.Unlock()
 

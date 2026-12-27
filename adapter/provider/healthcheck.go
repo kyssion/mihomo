@@ -10,6 +10,7 @@ import (
 	"github.com/metacubex/mihomo/common/singledo"
 	"github.com/metacubex/mihomo/common/utils"
 	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
 
 	"github.com/dlclark/regexp2"
@@ -39,6 +40,58 @@ type HealthCheck struct {
 	lastTouch      atomic.TypedValue[time.Time]
 	singleDo       *singledo.Single[struct{}]
 	timeout        time.Duration
+	statusMutex    sync.RWMutex
+	status         P.HealthCheckStatus
+}
+
+func (hc *HealthCheck) Status() P.HealthCheckStatus {
+	hc.statusMutex.RLock()
+	defer hc.statusMutex.RUnlock()
+	status := hc.status
+	if hc.status.StartedAt != nil {
+		started := *hc.status.StartedAt
+		status.StartedAt = &started
+	}
+	if hc.status.FinishedAt != nil {
+		finished := *hc.status.FinishedAt
+		status.FinishedAt = &finished
+	}
+	return status
+}
+
+func (hc *HealthCheck) beginStatus() {
+	now := time.Now()
+	hc.statusMutex.Lock()
+	hc.status = P.HealthCheckStatus{Running: true, StartedAt: &now}
+	hc.statusMutex.Unlock()
+}
+
+func (hc *HealthCheck) finishStatus() {
+	now := time.Now()
+	hc.statusMutex.Lock()
+	hc.status.Running = false
+	hc.status.FinishedAt = &now
+	hc.statusMutex.Unlock()
+}
+
+func (hc *HealthCheck) addTasks(count int) {
+	if count <= 0 {
+		return
+	}
+	hc.statusMutex.Lock()
+	hc.status.Total += count
+	hc.statusMutex.Unlock()
+}
+
+func (hc *HealthCheck) taskDone(success bool) {
+	hc.statusMutex.Lock()
+	hc.status.Completed++
+	if success {
+		hc.status.Success++
+	} else {
+		hc.status.Failed++
+	}
+	hc.statusMutex.Unlock()
 }
 
 func (hc *HealthCheck) process() {
@@ -126,6 +179,8 @@ func (hc *HealthCheck) check() {
 	}
 
 	_, _, _ = hc.singleDo.Do(func() (struct{}, error) {
+		hc.beginStatus()
+		defer hc.finishStatus()
 		id := utils.NewUUIDV4().String()
 		log.Debugln("Start New Health Checking {%s}", id)
 		b := new(errgroup.Group)
@@ -168,6 +223,7 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 		}
 	}
 
+	targets := make([]C.Proxy, 0, len(hc.proxies))
 	for _, proxy := range hc.proxies {
 		// skip proxies that do not require health check
 		if filterReg != nil {
@@ -175,13 +231,17 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 				continue
 			}
 		}
-
+		targets = append(targets, proxy)
+	}
+	hc.addTasks(len(targets))
+	for _, proxy := range targets {
 		p := proxy
 		b.Go(func() error {
 			ctx, cancel := context.WithTimeout(hc.ctx, hc.timeout)
 			defer cancel()
 			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
-			_, _ = p.URLTest(ctx, url, expectedStatus)
+			delay, err := p.URLTest(ctx, url, expectedStatus)
+			hc.taskDone(err == nil && delay > 0)
 			log.Debugln("Health Checked, proxy: %s, url: %s, alive: %t, delay: %d ms uid: {%s}", p.Name(), url, p.AliveForTestUrl(url), p.LastDelayForTestUrl(url), uid)
 			return nil
 		})

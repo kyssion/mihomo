@@ -5,16 +5,51 @@ import {
   Database,
   Eraser,
   Globe2,
+  History,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
   Settings2,
+  Star,
+  StarOff,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { DNS_STATUS_NAMES, RR_TYPE_NAMES, classNames, splitLines } from '../lib/format';
+import { useLocalStorage, usePoll } from '../lib/hooks';
+import { DNS_STATUS_NAMES, RR_TYPE_NAMES, classNames, formatDateTime, formatRelative, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Spinner, SwitchRow } from '../components/ui';
-import type { DNSRecord, DNSResponse, DnsConfig, ServiceResponse } from '../types';
+import type { DNSRecord, DNSResponse, DNSStatus, DnsConfig, FakeIPResponse, ServiceResponse } from '../types';
+
+interface DnsHistoryItem {
+  name: string;
+  type: string;
+  at: string;
+  status: number;
+  answerCount: number;
+  summary?: string;
+}
+
+interface DnsFavorite {
+  id: string;
+  name: string;
+  type: string;
+  at: string;
+  response: DNSResponse;
+}
+
+function favoriteKey(name: string, type: string): string {
+  return `${name.trim().toLowerCase()}|${type.toUpperCase()}`;
+}
+
+function fakeIPCommandHint(listen: string): string {
+  const trimmed = listen.trim();
+  if (!trimmed) return '';
+  const port = trimmed.includes(':') ? trimmed.split(':').pop() : trimmed;
+  if (!port) return '';
+  return `若监听失败，可检查端口占用：lsof -i :${port} / ss -ltnp | grep ${port}（Windows：netstat -ano | findstr :${port}）`;
+}
 
 const QUERY_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SOA', 'PTR', 'SRV', 'HTTPS', 'SVCB', 'CAA', 'ANY'];
 
@@ -185,6 +220,15 @@ export function DNSPage() {
   const [showDnsAdvanced, setShowDnsAdvanced] = useState(false);
   const [applyAfterSave, setApplyAfterSave] = useState(true);
   const [dnsPolicyError, setDnsPolicyError] = useState('');
+  const [history, setHistory] = useLocalStorage<DnsHistoryItem[]>('mihomo.dns.history', []);
+  const [favorites, setFavorites] = useLocalStorage<DnsFavorite[]>('mihomo.dns.favorites', []);
+  const [fakeQuery, setFakeQuery] = useState('');
+  const [fakeData, setFakeData] = useState<FakeIPResponse | null>(null);
+  const [fakeLoading, setFakeLoading] = useState(false);
+  const [fakeError, setFakeError] = useState('');
+
+  const statusPoll = usePoll<DNSStatus>(() => api.get<DNSStatus>('/dns/status'), 10000);
+  const dnsStatus = statusPoll.data;
 
   const syncDnsForm = (data: ServiceResponse) => {
     const serviceDns = data.service?.dns ?? null;
@@ -205,13 +249,34 @@ export function DNSPage() {
     }
   };
 
+  const loadFakeIP = async (queryValue = fakeQuery) => {
+    setFakeLoading(true);
+    setFakeError('');
+    try {
+      const data = await api.get<FakeIPResponse>(
+        `/dns/fakeip?query=${encodeURIComponent(queryValue.trim())}&limit=200`,
+      );
+      setFakeData(data);
+    } catch (err) {
+      setFakeError((err as Error).message || '加载 Fake-IP 映射失败');
+    } finally {
+      setFakeLoading(false);
+    }
+  };
+
   useEffect(() => {
     void loadService(true);
+    void loadFakeIP('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const isOverride = serviceInfo?.service?.dns != null;
   const effectiveDns = dnsBase;
+  const answeredName = result?.Question?.[0]?.Name ?? name;
+  const answeredType = result?.Question?.[0] ? recordTypeName(result.Question[0].Qtype) : type;
+  const currentFavorite = result
+    ? favorites.find((item) => favoriteKey(item.name, item.type) === favoriteKey(answeredName, answeredType))
+    : undefined;
 
   const updateDns = <K extends keyof DnsForm>(key: K, value: DnsForm[K]) => {
     setDnsForm((prev) => ({ ...prev, [key]: value }));
@@ -286,6 +351,7 @@ export function DNSPage() {
       await api.patch('/service', { dns: payload, apply: applyAfterSave });
       toast(applyAfterSave ? 'DNS 配置已保存并应用' : 'DNS 配置已保存（尚未应用到运行配置）', 'success');
       await loadService(true);
+      statusPoll.refresh();
       if (applyAfterSave) await refreshConfig();
     } catch (err) {
       toast((err as Error).message || '保存 DNS 配置失败', 'error');
@@ -300,6 +366,7 @@ export function DNSPage() {
       await api.patch('/service', { reset: ['dns'], apply: true });
       toast('DNS 配置已恢复为跟随当前配置源', 'success');
       await loadService(true);
+      statusPoll.refresh();
       await refreshConfig();
     } catch (err) {
       toast((err as Error).message || '恢复跟随配置源失败', 'error');
@@ -308,9 +375,8 @@ export function DNSPage() {
     }
   };
 
-  const query = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const target = name.trim();
+  const runQuery = async (targetName: string, targetType: string) => {
+    const target = targetName.trim();
     if (!target) {
       setError('请输入要查询的域名');
       return;
@@ -318,8 +384,25 @@ export function DNSPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await api.get<DNSResponse>(`/dns/query?name=${encodeURIComponent(target)}&type=${encodeURIComponent(type)}`);
+      const data = await api.get<DNSResponse>(
+        `/dns/query?name=${encodeURIComponent(target)}&type=${encodeURIComponent(targetType)}`,
+      );
       setResult(data);
+      const answerCount =
+        (data.Answer?.length ?? 0) + (data.Authority?.length ?? 0) + (data.Additional?.length ?? 0);
+      const historyItem: DnsHistoryItem = {
+        name: target,
+        type: targetType,
+        at: new Date().toISOString(),
+        status: data.Status,
+        answerCount,
+        summary: data.Answer?.[0]?.data,
+      };
+      const nextHistory = [
+        historyItem,
+        ...history.filter((item) => favoriteKey(item.name, item.type) !== favoriteKey(target, targetType)),
+      ].slice(0, 20);
+      setHistory(nextHistory);
     } catch (err) {
       setResult(null);
       setError((err as Error).message || '查询失败');
@@ -328,11 +411,55 @@ export function DNSPage() {
     }
   };
 
+  const query = async (event?: FormEvent) => {
+    event?.preventDefault();
+    await runQuery(name, type);
+  };
+
+  const replayQuery = (targetName: string, targetType: string) => {
+    setName(targetName);
+    setType(targetType);
+    void runQuery(targetName, targetType);
+  };
+
+  const toggleFavorite = () => {
+    if (!result) return;
+    const key = favoriteKey(answeredName, answeredType);
+    const existing = favorites.find((item) => favoriteKey(item.name, item.type) === key);
+    if (existing) {
+      setFavorites(favorites.filter((item) => item.id !== existing.id));
+      toast('已取消收藏该查询结果', 'info');
+      return;
+    }
+    const favorite: DnsFavorite = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: answeredName,
+      type: answeredType,
+      at: new Date().toISOString(),
+      response: result,
+    };
+    setFavorites([favorite, ...favorites].slice(0, 30));
+    toast('已收藏查询结果', 'success');
+  };
+
+  const loadFavorite = (favorite: DnsFavorite) => {
+    setName(favorite.name);
+    setType(favorite.type);
+    setResult(favorite.response);
+    setError('');
+    toast(`已载入收藏结果：${favorite.name} (${favorite.type})`, 'info');
+    window.requestAnimationFrame(() => {
+      document.getElementById('dns-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
   const flush = async (label: string, path: string, key: string) => {
     setBusy(key);
     try {
       await api.post(path);
       toast(label + '成功', 'success');
+      if (key === 'fakeip') void loadFakeIP();
+      if (key === 'dns') statusPoll.refresh();
     } catch (err) {
       toast((err as Error).message || label + '失败', 'error');
     } finally {
@@ -343,6 +470,8 @@ export function DNSPage() {
   const statusName = result ? DNS_STATUS_NAMES[result.Status] ?? String(result.Status) : '';
   const statusOk = result ? result.Status === 0 : false;
   const hasAnswers = !!(result?.Answer?.length || result?.Authority?.length || result?.Additional?.length);
+  const currentListen = dnsStatus?.listen ?? effectiveDns.listen ?? '';
+  const listenHint = fakeIPCommandHint(currentListen);
 
   return (
     <div className="page-stack">
@@ -417,7 +546,7 @@ export function DNSPage() {
                     <option value="normal">normal</option>
                   </select>
                 </Field>
-                <Field label="监听地址 (listen)" hint="例如 0.0.0.0:1053 或 127.0.0.1:1053；留空不监听">
+                <Field label="监听地址 (listen)" hint="例如 0.0.0.0:1053 或 127.0.0.1:1053；留空不监听。若启动失败请检查端口占用，可前往配置体检页查看。">
                   <input
                     className="input mono"
                     value={dnsForm.listen}
@@ -685,6 +814,84 @@ export function DNSPage() {
       </Card>
 
       <Card
+        title={
+          <span className="title-with-icon">
+            <Globe2 size={18} /> DNS 运行状态
+          </span>
+        }
+        subtitle="当前生效的 DNS 监听、上游与 Fake-IP 状态（每 10 秒刷新）"
+        actions={
+          <div className="card-actions">
+            <a className="btn btn-ghost btn-sm" href="#/diagnostics">
+              配置体检
+            </a>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={statusPoll.refreshing}
+              onClick={() => statusPoll.refresh()}
+            >
+              {statusPoll.refreshing ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              刷新状态
+            </button>
+          </div>
+        }
+      >
+        <div className="service-summary-grid">
+          <div className="info-cell">
+            <span>解析器状态</span>
+            <strong>
+              <Badge tone={dnsStatus?.running ? 'success' : dnsStatus?.enable ? 'warning' : 'neutral'}>
+                {dnsStatus?.running ? '运行中' : dnsStatus?.enable ? '已配置未就绪' : '未启用'}
+              </Badge>
+            </strong>
+          </div>
+          <div className="info-cell">
+            <span>监听地址</span>
+            <strong className="mono">{currentListen || '未配置'}</strong>
+          </div>
+          <div className="info-cell">
+            <span>增强模式</span>
+            <strong className="mono">{dnsStatus?.['enhanced-mode'] ?? effectiveDns['enhanced-mode'] ?? '—'}</strong>
+          </div>
+          <div className="info-cell">
+            <span>Fake-IP</span>
+            <strong>{dnsStatus?.['fake-ip-enabled'] || effectiveDns['enhanced-mode'] === 'fake-ip' ? '已启用' : '未启用'}</strong>
+          </div>
+          <div className="info-cell">
+            <span>上游 DNS</span>
+            <strong className="mono ellipsis" title={(dnsStatus?.nameserver ?? effectiveDns.nameserver ?? []).join(', ')}>
+              {(dnsStatus?.nameserver ?? effectiveDns.nameserver ?? []).join(', ') || '—'}
+            </strong>
+          </div>
+          <div className="info-cell">
+            <span>Fallback 上游</span>
+            <strong className="mono ellipsis" title={(dnsStatus?.fallback ?? effectiveDns.fallback ?? []).join(', ')}>
+              {(dnsStatus?.fallback ?? effectiveDns.fallback ?? []).join(', ') || '—'}
+            </strong>
+          </div>
+          <div className="info-cell">
+            <span>Fake-IP 网段</span>
+            <strong className="mono">{dnsStatus?.['fake-ip-range'] || effectiveDns['fake-ip-range'] || '—'}</strong>
+          </div>
+          <div className="info-cell">
+            <span>缓存配置</span>
+            <strong className="mono">
+              {dnsStatus
+                ? `${dnsStatus['cache-algorithm'] || '默认'}${dnsStatus['cache-max-size'] > 0 ? ` / ${dnsStatus['cache-max-size']}` : ''}`
+                : '—'}
+            </strong>
+          </div>
+        </div>
+        {dnsStatus && dnsStatus.enable && !dnsStatus.running && (
+          <div className="form-warning">
+            <span>DNS 已启用但解析器当前未就绪，请检查上游配置或日志输出。</span>
+          </div>
+        )}
+        {listenHint && <div className="dns-port-hint">{listenHint}</div>}
+      </Card>
+
+      <Card
         title="DNS 查询"
         subtitle="使用当前配置的 DNS 解析器查询域名记录"
         actions={
@@ -736,40 +943,55 @@ export function DNSPage() {
       )}
 
       {result && (
-        <Card title="查询结果" subtitle={`${result.Question?.[0]?.Name ?? name} · ${recordTypeName(result.Question?.[0]?.Qtype ?? 1)}`}>
-          <div className="dns-status">
-            <Badge tone={statusOk ? 'success' : 'danger'}>
-              {result.Status} {statusName}
-            </Badge>
-            <div className="dns-flags">
-              {result.TC && <Badge tone="warning">TC 截断</Badge>}
-              <Badge tone={result.RD ? 'info' : 'neutral'}>RD {result.RD ? '1' : '0'}</Badge>
-              <Badge tone={result.RA ? 'info' : 'neutral'}>RA {result.RA ? '1' : '0'}</Badge>
-              <Badge tone={result.AD ? 'success' : 'neutral'}>AD {result.AD ? '1' : '0'}</Badge>
-              <Badge tone={result.CD ? 'info' : 'neutral'}>CD {result.CD ? '1' : '0'}</Badge>
+        <div id="dns-result">
+          <Card
+            title="查询结果"
+            subtitle={`${result.Question?.[0]?.Name ?? name} · ${recordTypeName(result.Question?.[0]?.Qtype ?? 1)}`}
+            actions={
+              <button
+                type="button"
+                className={classNames('btn btn-sm', currentFavorite ? 'btn-secondary' : 'btn-ghost')}
+                onClick={toggleFavorite}
+              >
+                {currentFavorite ? <StarOff size={14} /> : <Star size={14} />}
+                {currentFavorite ? '取消收藏' : '收藏结果'}
+              </button>
+            }
+          >
+            <div className="dns-status">
+              <Badge tone={statusOk ? 'success' : 'danger'}>
+                {result.Status} {statusName}
+              </Badge>
+              <div className="dns-flags">
+                {result.TC && <Badge tone="warning">TC 截断</Badge>}
+                <Badge tone={result.RD ? 'info' : 'neutral'}>RD {result.RD ? '1' : '0'}</Badge>
+                <Badge tone={result.RA ? 'info' : 'neutral'}>RA {result.RA ? '1' : '0'}</Badge>
+                <Badge tone={result.AD ? 'success' : 'neutral'}>AD {result.AD ? '1' : '0'}</Badge>
+                <Badge tone={result.CD ? 'info' : 'neutral'}>CD {result.CD ? '1' : '0'}</Badge>
+              </div>
             </div>
-          </div>
 
-          {result.Question && result.Question.length > 0 && (
-            <div className="dns-question">
-              {result.Question.map((question, index) => (
-                <div key={index} className="dns-question-row">
-                  <span className="mono">{question.Name}</span>
-                  <Badge tone="accent">{recordTypeName(question.Qtype)}</Badge>
-                  <span className="muted">Class {question.Qclass}</span>
-                </div>
-              ))}
-            </div>
-          )}
+            {result.Question && result.Question.length > 0 && (
+              <div className="dns-question">
+                {result.Question.map((question, index) => (
+                  <div key={index} className="dns-question-row">
+                    <span className="mono">{question.Name}</span>
+                    <Badge tone="accent">{recordTypeName(question.Qtype)}</Badge>
+                    <span className="muted">Class {question.Qclass}</span>
+                  </div>
+                ))}
+              </div>
+            )}
 
-          {!hasAnswers && statusOk && (
-            <div className="dns-no-answer muted">该查询没有返回任何记录（可能域名不存在或没有对应类型的记录）。</div>
-          )}
+            {!hasAnswers && statusOk && (
+              <div className="dns-no-answer muted">该查询没有返回任何记录（可能域名不存在或没有对应类型的记录）。</div>
+            )}
 
-          <RecordTable title={`Answer (${result.Answer?.length ?? 0})`} records={result.Answer} />
-          <RecordTable title={`Authority (${result.Authority?.length ?? 0})`} records={result.Authority} />
-          <RecordTable title={`Additional (${result.Additional?.length ?? 0})`} records={result.Additional} />
-        </Card>
+            <RecordTable title={`Answer (${result.Answer?.length ?? 0})`} records={result.Answer} />
+            <RecordTable title={`Authority (${result.Authority?.length ?? 0})`} records={result.Authority} />
+            <RecordTable title={`Additional (${result.Additional?.length ?? 0})`} records={result.Additional} />
+          </Card>
+        </div>
       )}
 
       {!result && !error && (
@@ -781,6 +1003,183 @@ export function DNSPage() {
           />
         </Card>
       )}
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <History size={18} /> 查询历史与收藏
+          </span>
+        }
+        subtitle={`最近 ${history.length} 条查询记录 · ${favorites.length} 条收藏（保存在本地浏览器）`}
+        actions={
+          history.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setHistory([]);
+                toast('已清空 DNS 查询历史', 'info');
+              }}
+            >
+              <Trash2 size={14} />
+              清空历史
+            </button>
+          ) : undefined
+        }
+      >
+        {history.length === 0 && favorites.length === 0 ? (
+          <div className="muted">查询成功后会自动记录最近 20 条历史；查询结果可通过右上角星标收藏。</div>
+        ) : (
+          <div className="dns-memory-grid">
+            <div className="dns-memory-panel">
+              <h4>最近查询</h4>
+              {history.length === 0 ? (
+                <div className="muted">暂无查询历史</div>
+              ) : (
+                <div className="dns-history-list">
+                  {history.map((item) => (
+                    <button
+                      key={`${item.name}-${item.type}-${item.at}`}
+                      type="button"
+                      className="dns-history-row"
+                      onClick={() => replayQuery(item.name, item.type)}
+                      title="点击重新查询"
+                    >
+                      <span className="mono dns-history-name">{item.name}</span>
+                      <Badge tone="accent">{item.type}</Badge>
+                      <Badge tone={item.status === 0 ? 'success' : 'danger'}>
+                        {DNS_STATUS_NAMES[item.status] ?? item.status}
+                      </Badge>
+                      <span className="muted">{item.answerCount} 条记录</span>
+                      <span className="muted dns-history-time">{formatRelative(item.at)}</span>
+                      {item.summary && (
+                        <span className="mono muted dns-history-summary" title={item.summary}>
+                          {item.summary}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="dns-memory-panel">
+              <h4>收藏结果</h4>
+              {favorites.length === 0 ? (
+                <div className="muted">暂无收藏结果；在查询结果卡片右上角点击「收藏结果」。</div>
+              ) : (
+                <div className="dns-history-list">
+                  {favorites.map((favorite) => (
+                    <div key={favorite.id} className="dns-history-row dns-favorite-row">
+                      <button
+                        type="button"
+                        className="dns-favorite-main"
+                        onClick={() => loadFavorite(favorite)}
+                        title="点击载入已收藏的查询结果"
+                      >
+                        <span className="mono dns-history-name">{favorite.name}</span>
+                        <Badge tone="accent">{favorite.type}</Badge>
+                        <span className="muted">{formatDateTime(favorite.at)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-danger"
+                        title="取消收藏"
+                        onClick={() => {
+                          setFavorites(favorites.filter((item) => item.id !== favorite.id));
+                          toast('已取消收藏', 'info');
+                        }}
+                      >
+                        <StarOff size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      <Card
+        title={
+          <span className="title-with-icon">
+            <Database size={18} /> Fake-IP 映射
+          </span>
+        }
+        subtitle={`${fakeData?.enabled ? 'Fake-IP 已启用' : 'Fake-IP 未启用'} · 共 ${fakeData?.total ?? 0} 条映射${
+          fakeData && fakeData.total > (fakeData.entries?.length ?? 0)
+            ? `（当前显示前 ${fakeData.entries?.length ?? 0} 条）`
+            : ''
+        }`}
+        actions={
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={fakeLoading}
+            onClick={() => void loadFakeIP(fakeQuery)}
+          >
+            {fakeLoading ? <Spinner size={14} /> : <RefreshCw size={14} />}
+            刷新
+          </button>
+        }
+      >
+        <form
+          className="dns-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void loadFakeIP(fakeQuery);
+          }}
+        >
+          <div className="search-box dns-input">
+            <Search size={16} />
+            <input
+              value={fakeQuery}
+              onChange={(event) => setFakeQuery(event.target.value)}
+              placeholder="搜索域名或 Fake-IP，例如 example.com 或 198.18."
+            />
+          </div>
+          <button type="submit" className="btn btn-secondary" disabled={fakeLoading}>
+            {fakeLoading ? <Spinner /> : <Search size={15} />}
+            查询映射
+          </button>
+        </form>
+        {fakeError ? (
+          <EmptyState icon={<Database size={22} />} title="加载 Fake-IP 映射失败" description={fakeError} />
+        ) : fakeLoading && !fakeData ? (
+          <div className="center-loading">
+            <Spinner size={20} /> 正在读取 Fake-IP 映射…
+          </div>
+        ) : !fakeData || (fakeData.entries ?? []).length === 0 ? (
+          <EmptyState
+            icon={<Database size={22} />}
+            title={fakeQuery.trim() ? '没有匹配的 Fake-IP 映射' : '暂无 Fake-IP 映射'}
+            description="Fake-IP 映射保存在本地缓存文件中；启用 Fake-IP 并有域名解析后会出现在这里。"
+          />
+        ) : (
+          <div className="table-scroll dns-fakeip-table-wrap">
+            <table className="data-table dns-table">
+              <thead>
+                <tr>
+                  <th>主机名</th>
+                  <th>Fake-IP</th>
+                  <th>协议族</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(fakeData.entries ?? []).map((entry) => (
+                  <tr key={`${entry.host}-${entry.ip}`}>
+                    <td className="mono">{entry.host}</td>
+                    <td className="mono">{entry.ip}</td>
+                    <td>
+                      <Badge tone="info">{entry.family}</Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

@@ -156,6 +156,23 @@ export interface RuleExtra {
   hitAt: string;
   missCount: number;
   missAt: string;
+  windowHits?: number;
+  windowMisses?: number;
+}
+
+export interface RulesResponse {
+  rules: RuleItem[];
+  subRules?: Record<string, RuleItem[]> | null;
+  window?: number;
+}
+
+export interface ClosedConnection extends TrackerInfo {
+  closedAt: string;
+}
+
+export interface ConnectionHistoryResponse {
+  connections: ClosedConnection[] | null;
+  limit: number;
 }
 
 export interface RuleItem {
@@ -220,7 +237,24 @@ export interface SubscriptionInfo {
   expire?: number;
 }
 
-export interface ProxyProvider {
+export interface HealthCheckStatus {
+  running: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  total: number;
+  completed: number;
+  success: number;
+  failed: number;
+}
+
+export interface ProviderStatusFields {
+  lastError?: string;
+  lastErrorAt?: string;
+  lastSuccessAt?: string;
+  healthCheck?: HealthCheckStatus | null;
+}
+
+export interface ProxyProvider extends ProviderStatusFields {
   name: string;
   type: string;
   vehicleType: string;
@@ -231,7 +265,7 @@ export interface ProxyProvider {
   subscriptionInfo?: SubscriptionInfo | null;
 }
 
-export interface RuleProvider {
+export interface RuleProvider extends ProviderStatusFields {
   behavior: string;
   format: string;
   name: string;
@@ -240,6 +274,16 @@ export interface RuleProvider {
   vehicleType: string;
   updatedAt: string;
   payload?: string[] | null;
+}
+
+export interface ProviderConfigInfo {
+  kind: string;
+  name: string;
+  config: Record<string, unknown>;
+  editable: boolean;
+  reason?: string;
+  sourceName?: string;
+  sourceType?: string;
 }
 
 export interface TrafficData {
@@ -297,6 +341,157 @@ export interface DNSResponse {
 export interface VersionInfo {
   meta: boolean;
   version: string;
+  os?: string;
+  arch?: string;
+  goVersion?: string;
+  pid?: number;
+  startedAt?: string;
+  uptime?: number;
+}
+
+export interface TrafficHistoryPoint {
+  time: number;
+  up: number;
+  down: number;
+}
+
+export interface TrafficHistoryResponse {
+  range: number;
+  bucketSeconds: number;
+  points: TrafficHistoryPoint[];
+}
+
+export interface ConfigSummary {
+  proxyCount: number;
+  proxyGroupCount: number;
+  ruleCount: number;
+  subRuleCount: number;
+  proxyProviderCount: number;
+  ruleProviderCount: number;
+  providerCount: number;
+  listenerCount: number;
+  disabledRuleCount: number;
+  configSourceCount: number;
+  activeConfigSource?: string;
+  currentConfigSource?: string;
+  proxyPaused: boolean;
+}
+
+export interface PortStatus {
+  name: string;
+  desired: number;
+  actual: number;
+  listening: boolean;
+  address?: string;
+  note?: string;
+}
+
+export interface GeoFileStatus {
+  name: string;
+  path: string;
+  exists: boolean;
+  size: number;
+}
+
+export interface NetworkDiagnostics {
+  proxyPaused: boolean;
+  ports: PortStatus[] | null;
+  tunDesired: boolean;
+  tunEnabled: boolean;
+  tunStack: string;
+  tunDevice?: string;
+  dnsRunning: boolean;
+  dnsListen?: string;
+}
+
+export interface HealthWarning {
+  severity: 'error' | 'warning' | 'info' | string;
+  category: string;
+  title: string;
+  message: string;
+  target?: string;
+  action?: string;
+  time?: string;
+}
+
+export interface RuleCheckDiagnostics {
+  total: number;
+  subRuleGroups: number;
+  subRuleCount: number;
+  missingProviders: string[] | null;
+  missingTargets: string[] | null;
+}
+
+export interface HealthReport {
+  status: 'ok' | 'warning' | 'error' | string;
+  checkedAt: string;
+  warnings: HealthWarning[] | null;
+  summary: ConfigSummary;
+  network: NetworkDiagnostics;
+  geoFiles: GeoFileStatus[] | null;
+  ruleChecks?: RuleCheckDiagnostics;
+}
+
+export interface TopStat {
+  name: string;
+  upload: number;
+  download: number;
+  total: number;
+  connections: number;
+}
+
+export interface TopRuleStat {
+  index: number;
+  rule: string;
+  target: string;
+  hits: number;
+  misses: number;
+}
+
+export interface TopStats {
+  topDomains: TopStat[] | null;
+  topProxies: TopStat[] | null;
+  topRules: TopRuleStat[] | null;
+  updatedAt: string;
+}
+
+export interface DNSStatus {
+  running: boolean;
+  enable: boolean;
+  listen: string;
+  'enhanced-mode': string;
+  nameserver: string[];
+  fallback: string[];
+  'default-nameserver': string[];
+  'nameserver-policy'?: Record<string, unknown> | null;
+  'proxy-server-nameserver': string[];
+  'direct-nameserver': string[];
+  'fake-ip-range': string;
+  'fake-ip-range6'?: string;
+  'fake-ip-enabled': boolean;
+  'fake-ip-ttl': number;
+  'cache-algorithm': string;
+  'cache-max-size': number;
+  'prefer-h3': boolean;
+  ipv6: boolean;
+  'respect-rules': boolean;
+  'use-hosts': boolean;
+  'use-system-hosts': boolean;
+  'fallback-filter': { geoip: boolean; 'geoip-code': string; ipcidr: string[]; domain: string[]; geosite: string[] };
+  'listen-routing-mark': number;
+  'direct-follow-policy': boolean;
+}
+
+export interface FakeIPEntry {
+  host: string;
+  ip: string;
+  family: string;
+}
+
+export interface FakeIPResponse {
+  enabled: boolean;
+  total: number;
+  entries: FakeIPEntry[] | null;
 }
 
 export interface ProxyControlStatus {
@@ -559,6 +754,7 @@ export interface ServiceConfigInfo {
   'config-sources'?: ConfigSource[];
   'active-config-source'?: string;
   'follow-source'?: string[];
+  'disabled-rules'?: string[];
   mode?: Mode;
   'log-level'?: LogLevel;
   ipv6?: boolean;

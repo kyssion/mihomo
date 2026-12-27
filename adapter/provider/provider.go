@@ -33,14 +33,18 @@ type ProxySchema struct {
 }
 
 type providerForApi struct {
-	Name             string            `json:"name"`
-	Type             string            `json:"type"`
-	VehicleType      string            `json:"vehicleType"`
-	Proxies          []C.Proxy         `json:"proxies"`
-	TestUrl          string            `json:"testUrl"`
-	ExpectedStatus   string            `json:"expectedStatus"`
-	UpdatedAt        time.Time         `json:"updatedAt,omitempty"`
-	SubscriptionInfo *SubscriptionInfo `json:"subscriptionInfo,omitempty"`
+	Name             string               `json:"name"`
+	Type             string               `json:"type"`
+	VehicleType      string               `json:"vehicleType"`
+	Proxies          []C.Proxy            `json:"proxies"`
+	TestUrl          string               `json:"testUrl"`
+	ExpectedStatus   string               `json:"expectedStatus"`
+	UpdatedAt        time.Time            `json:"updatedAt,omitempty"`
+	SubscriptionInfo *SubscriptionInfo    `json:"subscriptionInfo,omitempty"`
+	LastError        string               `json:"lastError,omitempty"`
+	LastErrorAt      *time.Time           `json:"lastErrorAt,omitempty"`
+	LastSuccessAt    *time.Time           `json:"lastSuccessAt,omitempty"`
+	HealthCheck      *P.HealthCheckStatus `json:"healthCheck,omitempty"`
 }
 
 type baseProvider struct {
@@ -127,7 +131,19 @@ type proxySetProvider struct {
 	subscriptionInfo *SubscriptionInfo
 }
 
+func (pp *proxySetProvider) Status() P.ProviderStatus {
+	fs := pp.Fetcher.Status()
+	hc := pp.healthCheck.Status()
+	return P.ProviderStatus{
+		LastError:     fs.LastError,
+		LastErrorAt:   fs.LastErrorAt,
+		LastSuccessAt: fs.LastSuccessAt,
+		HealthCheck:   &hc,
+	}
+}
+
 func (pp *proxySetProvider) MarshalJSON() ([]byte, error) {
+	status := pp.Status()
 	return json.Marshal(providerForApi{
 		Name:             pp.Name(),
 		Type:             pp.Type().String(),
@@ -137,6 +153,10 @@ func (pp *proxySetProvider) MarshalJSON() ([]byte, error) {
 		ExpectedStatus:   pp.healthCheck.expectedStatus.String(),
 		UpdatedAt:        pp.UpdatedAt(),
 		SubscriptionInfo: pp.subscriptionInfo,
+		LastError:        status.LastError,
+		LastErrorAt:      status.LastErrorAt,
+		LastSuccessAt:    status.LastSuccessAt,
+		HealthCheck:      status.HealthCheck,
 	})
 }
 
@@ -236,7 +256,14 @@ type inlineProvider struct {
 	updateAt time.Time
 }
 
+func (ip *inlineProvider) Status() P.ProviderStatus {
+	hc := ip.healthCheck.Status()
+	updated := ip.updateAt
+	return P.ProviderStatus{LastSuccessAt: &updated, HealthCheck: &hc}
+}
+
 func (ip *inlineProvider) MarshalJSON() ([]byte, error) {
+	status := ip.Status()
 	return json.Marshal(providerForApi{
 		Name:           ip.Name(),
 		Type:           ip.Type().String(),
@@ -245,6 +272,8 @@ func (ip *inlineProvider) MarshalJSON() ([]byte, error) {
 		TestUrl:        ip.healthCheck.url,
 		ExpectedStatus: ip.healthCheck.expectedStatus.String(),
 		UpdatedAt:      ip.updateAt,
+		LastSuccessAt:  status.LastSuccessAt,
+		HealthCheck:    status.HealthCheck,
 	})
 }
 
@@ -298,7 +327,13 @@ type compatibleProvider struct {
 	baseProvider
 }
 
+func (cp *compatibleProvider) Status() P.ProviderStatus {
+	hc := cp.healthCheck.Status()
+	return P.ProviderStatus{HealthCheck: &hc}
+}
+
 func (cp *compatibleProvider) MarshalJSON() ([]byte, error) {
+	status := cp.Status()
 	return json.Marshal(providerForApi{
 		Name:           cp.Name(),
 		Type:           cp.Type().String(),
@@ -306,6 +341,7 @@ func (cp *compatibleProvider) MarshalJSON() ([]byte, error) {
 		Proxies:        cp.Proxies(),
 		TestUrl:        cp.healthCheck.url,
 		ExpectedStatus: cp.healthCheck.expectedStatus.String(),
+		HealthCheck:    status.HealthCheck,
 	})
 }
 

@@ -1,0 +1,744 @@
+package route
+
+import (
+	"errors"
+	"net"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/component/resolver"
+	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/hub/configmanager"
+	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/listener"
+	"github.com/metacubex/mihomo/tunnel"
+	"github.com/metacubex/mihomo/tunnel/statistic"
+
+	"github.com/metacubex/chi/render"
+	"github.com/metacubex/http"
+)
+
+var processStartTime = time.Now()
+
+// ---------- Traffic history ----------
+
+const trafficHistoryMaxSamples = 3600
+
+type trafficSample struct {
+	time int64
+	up   int64
+	down int64
+}
+
+var (
+	trafficHistoryMu    sync.Mutex
+	trafficHistoryRing  [trafficHistoryMaxSamples]trafficSample
+	trafficHistoryNext  int
+	trafficHistoryCount int
+	trafficHistoryOnce  sync.Once
+)
+
+func startTrafficHistory() {
+	trafficHistoryOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				up, down := statistic.DefaultManager.Now()
+				now := time.Now().Unix()
+				trafficHistoryMu.Lock()
+				trafficHistoryRing[trafficHistoryNext] = trafficSample{time: now, up: up, down: down}
+				trafficHistoryNext = (trafficHistoryNext + 1) % trafficHistoryMaxSamples
+				if trafficHistoryCount < trafficHistoryMaxSamples {
+					trafficHistoryCount++
+				}
+				trafficHistoryMu.Unlock()
+				<-ticker.C
+			}
+		}()
+	})
+}
+
+type TrafficHistoryPoint struct {
+	Time int64 `json:"time"`
+	Up   int64 `json:"up"`
+	Down int64 `json:"down"`
+}
+
+type TrafficHistoryResponse struct {
+	Range         int                   `json:"range"`
+	BucketSeconds int                   `json:"bucketSeconds"`
+	Points        []TrafficHistoryPoint `json:"points"`
+}
+
+func buildTrafficHistory(rangeSeconds int) TrafficHistoryResponse {
+	bucketSeconds := (rangeSeconds + 119) / 120
+	if bucketSeconds < 1 {
+		bucketSeconds = 1
+	}
+	bucketCount := (rangeSeconds + bucketSeconds - 1) / bucketSeconds
+	now := time.Now().Unix()
+	nowBucket := now / int64(bucketSeconds)
+	firstBucket := nowBucket - int64(bucketCount) + 1
+
+	type bucketAccum struct {
+		up, down int64
+		count    int64
+	}
+	sums := make([]bucketAccum, bucketCount)
+	trafficHistoryMu.Lock()
+	samples := make([]trafficSample, 0, trafficHistoryCount)
+	if trafficHistoryCount > 0 {
+		start := (trafficHistoryNext - trafficHistoryCount + trafficHistoryMaxSamples) % trafficHistoryMaxSamples
+		for i := 0; i < trafficHistoryCount; i++ {
+			samples = append(samples, trafficHistoryRing[(start+i)%trafficHistoryMaxSamples])
+		}
+	}
+	trafficHistoryMu.Unlock()
+	for _, sample := range samples {
+		if sample.time < now-int64(rangeSeconds) || sample.time > now+1 {
+			continue
+		}
+		bucket := sample.time/int64(bucketSeconds) - firstBucket
+		if bucket < 0 || bucket >= int64(len(sums)) {
+			continue
+		}
+		sums[bucket].up += sample.up
+		sums[bucket].down += sample.down
+		sums[bucket].count++
+	}
+	points := make([]TrafficHistoryPoint, bucketCount)
+	for i := range sums {
+		pointTime := (firstBucket + int64(i) + 1) * int64(bucketSeconds) * 1000
+		if sums[i].count > 0 {
+			points[i] = TrafficHistoryPoint{
+				Time: pointTime,
+				Up:   sums[i].up / sums[i].count,
+				Down: sums[i].down / sums[i].count,
+			}
+		} else {
+			points[i] = TrafficHistoryPoint{Time: pointTime}
+		}
+	}
+	return TrafficHistoryResponse{
+		Range:         rangeSeconds,
+		BucketSeconds: bucketSeconds,
+		Points:        points,
+	}
+}
+
+func getTrafficHistory(w http.ResponseWriter, r *http.Request) {
+	startTrafficHistory()
+	rangeSeconds := 60
+	if rangeStr := r.URL.Query().Get("range"); rangeStr != "" {
+		parsed, err := strconv.Atoi(rangeStr)
+		if err != nil || parsed <= 0 || parsed > trafficHistoryMaxSamples {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, newError("range must be between 1 and 3600 seconds"))
+			return
+		}
+		rangeSeconds = parsed
+	}
+	render.JSON(w, r, buildTrafficHistory(rangeSeconds))
+}
+
+// ---------- Config summary ----------
+
+type ConfigSummary struct {
+	ProxyCount          int    `json:"proxyCount"`
+	ProxyGroupCount     int    `json:"proxyGroupCount"`
+	RuleCount           int    `json:"ruleCount"`
+	SubRuleCount        int    `json:"subRuleCount"`
+	ProxyProviderCount  int    `json:"proxyProviderCount"`
+	RuleProviderCount   int    `json:"ruleProviderCount"`
+	ProviderCount       int    `json:"providerCount"`
+	ListenerCount       int    `json:"listenerCount"`
+	DisabledRuleCount   int    `json:"disabledRuleCount"`
+	ConfigSourceCount   int    `json:"configSourceCount"`
+	ActiveConfigSource  string `json:"activeConfigSource,omitempty"`
+	CurrentConfigSource string `json:"currentConfigSource,omitempty"`
+	ProxyPaused         bool   `json:"proxyPaused"`
+}
+
+func buildConfigSummary() ConfigSummary {
+	summary := ConfigSummary{ProxyPaused: executor.ProxyPaused()}
+	proxies := tunnel.Proxies()
+	for _, proxy := range proxies {
+		if _, ok := proxy.Adapter().(outboundgroup.ProxyGroup); ok {
+			summary.ProxyGroupCount++
+		} else {
+			summary.ProxyCount++
+		}
+	}
+	rules := tunnel.Rules()
+	summary.RuleCount = len(rules)
+	for _, rule := range rules {
+		if ruleWrapper, ok := rule.(C.RuleWrapper); ok && ruleWrapper.IsDisabled() {
+			summary.DisabledRuleCount++
+		}
+	}
+	summary.SubRuleCount = len(tunnel.SubRules())
+	for _, provider := range tunnel.Providers() {
+		if provider.VehicleType() != P.Compatible {
+			summary.ProxyProviderCount++
+		}
+	}
+	summary.RuleProviderCount = len(tunnel.RuleProviders())
+	summary.ProviderCount = summary.ProxyProviderCount + summary.RuleProviderCount
+	summary.ListenerCount = len(tunnel.Listeners())
+	if m := configmanager.Current(); m != nil {
+		if svc := m.Service(); svc != nil {
+			summary.ConfigSourceCount = len(svc.ConfigSources)
+			summary.ActiveConfigSource = svc.ActiveConfigSource
+		}
+		summary.CurrentConfigSource = m.CurrentSource()
+	}
+	return summary
+}
+
+func getConfigSummary(w http.ResponseWriter, r *http.Request) {
+	render.JSON(w, r, buildConfigSummary())
+}
+
+// ---------- Health diagnostics ----------
+
+type PortStatus struct {
+	Name      string `json:"name"`
+	Desired   int    `json:"desired"`
+	Actual    int    `json:"actual"`
+	Listening bool   `json:"listening"`
+	Address   string `json:"address,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
+type GeoFileStatus struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Exists bool   `json:"exists"`
+	Size   int64  `json:"size"`
+}
+
+type NetworkDiagnostics struct {
+	ProxyPaused bool         `json:"proxyPaused"`
+	Ports       []PortStatus `json:"ports"`
+	TunDesired  bool         `json:"tunDesired"`
+	TunEnabled  bool         `json:"tunEnabled"`
+	TunStack    string       `json:"tunStack"`
+	TunDevice   string       `json:"tunDevice,omitempty"`
+	DNSRunning  bool         `json:"dnsRunning"`
+	DNSListen   string       `json:"dnsListen,omitempty"`
+}
+
+type HealthWarning struct {
+	Severity string     `json:"severity"`
+	Category string     `json:"category"`
+	Title    string     `json:"title"`
+	Message  string     `json:"message"`
+	Target   string     `json:"target,omitempty"`
+	Action   string     `json:"action,omitempty"`
+	Time     *time.Time `json:"time,omitempty"`
+}
+
+type RuleCheckDiagnostics struct {
+	Total            int      `json:"total"`
+	SubRuleGroups    int      `json:"subRuleGroups"`
+	SubRuleCount     int      `json:"subRuleCount"`
+	MissingProviders []string `json:"missingProviders"`
+	MissingTargets   []string `json:"missingTargets"`
+}
+
+type HealthReport struct {
+	Status    string               `json:"status"`
+	CheckedAt time.Time            `json:"checkedAt"`
+	Warnings  []HealthWarning      `json:"warnings"`
+	Summary   ConfigSummary        `json:"summary"`
+	Network   NetworkDiagnostics   `json:"network"`
+	GeoFiles  []GeoFileStatus      `json:"geoFiles"`
+	RuleCheck RuleCheckDiagnostics `json:"ruleChecks"`
+}
+
+func portBindAddress(raw *config.RawConfig) string {
+	if raw == nil {
+		return ""
+	}
+	bind := strings.TrimSpace(raw.BindAddress)
+	if bind == "*" || bind == "" {
+		if raw.AllowLan {
+			bind = "0.0.0.0"
+		} else {
+			bind = "127.0.0.1"
+		}
+	}
+	return bind
+}
+
+func portAddress(bind string, port int) string {
+	if bind == "" || port <= 0 {
+		return ""
+	}
+	return net.JoinHostPort(bind, strconv.Itoa(port))
+}
+
+func buildHealthReport() HealthReport {
+	now := time.Now()
+	report := HealthReport{
+		Status:    "ok",
+		CheckedAt: now,
+		Warnings:  make([]HealthWarning, 0),
+		Summary:   buildConfigSummary(),
+	}
+	addWarning := func(severity, category, title, message, target, action string, at *time.Time) {
+		report.Warnings = append(report.Warnings, HealthWarning{
+			Severity: severity,
+			Category: category,
+			Title:    title,
+			Message:  message,
+			Target:   target,
+			Action:   action,
+			Time:     at,
+		})
+	}
+
+	// Config sources
+	manager := configmanager.Current()
+	if manager != nil {
+		for _, src := range manager.SourcesStatus() {
+			if src.LastError != "" {
+				severity := "warning"
+				if src.Active {
+					severity = "error"
+				}
+				addWarning(severity, "config-source", "配置源拉取失败", src.LastError, src.Name, "#/sources", src.LastErrorAt)
+			}
+			if src.Active && src.FromCache {
+				addWarning("warning", "config-source", "当前配置源使用缓存快照", "远程配置源拉取失败，正在使用本地缓存快照运行", src.Name, "#/sources", nil)
+			}
+		}
+	}
+
+	// Providers
+	for name, provider := range tunnel.Providers() {
+		if statusProvider, ok := provider.(P.StatusProvider); ok {
+			status := statusProvider.Status()
+			if status.LastError != "" {
+				addWarning("error", "provider", "代理 Provider 更新失败", status.LastError, name, "#/providers?tab=proxy", status.LastErrorAt)
+			}
+		}
+	}
+	for name, provider := range tunnel.RuleProviders() {
+		if statusProvider, ok := provider.(P.StatusProvider); ok {
+			status := statusProvider.Status()
+			if status.LastError != "" {
+				addWarning("error", "provider", "规则 Provider 更新失败", status.LastError, name, "#/providers?tab=rule", status.LastErrorAt)
+			}
+		}
+	}
+
+	raw := (*config.RawConfig)(nil)
+	if manager != nil {
+		raw = manager.EffectiveRaw()
+	}
+	if raw == nil {
+		raw = config.DefaultRawConfig()
+	}
+
+	// Network / listeners / TUN / DNS diagnostics
+	paused := executor.ProxyPaused()
+	general := executor.GetGeneral()
+	ports := listener.GetPorts()
+	bind := portBindAddress(raw)
+	portSpecs := []struct {
+		name    string
+		desired int
+		actual  int
+		link    string
+	}{
+		{"Mixed 端口", raw.MixedPort, ports.MixedPort, "mixed-port"},
+		{"HTTP 端口", raw.Port, ports.Port, "port"},
+		{"SOCKS 端口", raw.SocksPort, ports.SocksPort, "socks-port"},
+		{"Redir 端口", raw.RedirPort, ports.RedirPort, "redir-port"},
+		{"TProxy 端口", raw.TProxyPort, ports.TProxyPort, "tproxy-port"},
+	}
+	network := NetworkDiagnostics{ProxyPaused: paused}
+	network.DNSListen = raw.DNS.Listen
+	network.DNSRunning = resolver.DefaultResolver != nil
+	network.TunDesired = raw.Tun.Enable
+	network.TunEnabled = general.Tun.Enable
+	network.TunStack = general.Tun.Stack.String()
+	network.TunDevice = general.Tun.Device
+	for _, spec := range portSpecs {
+		actual := spec.actual
+		status := PortStatus{
+			Name:      spec.name,
+			Desired:   spec.desired,
+			Actual:    actual,
+			Listening: actual > 0,
+			Address:   portAddress(bind, spec.desired),
+		}
+		if paused {
+			status.Note = "代理已暂停"
+		} else if spec.desired > 0 && actual == 0 {
+			status.Note = "未能监听，可能端口被占用或权限不足"
+			addWarning("warning", "listener", spec.name+"未监听",
+				"配置端口 "+strconv.Itoa(spec.desired)+" 未成功监听，可能被占用或无权限（可用 lsof -i :"+strconv.Itoa(spec.desired)+" 或 ss -ltnp 检查）",
+				spec.name, "#/diagnostics", nil)
+		}
+		network.Ports = append(network.Ports, status)
+	}
+	if !paused && raw.Tun.Enable && !general.Tun.Enable {
+		addWarning("error", "tun", "TUN 未成功启用", "TUN 已配置启用但运行状态为关闭，可能缺少管理员/root 权限或虚拟网卡不可用", "tun", "#/diagnostics", nil)
+	}
+
+	// Geo files
+	geoChecks := []struct {
+		name string
+		path string
+	}{
+		{"GeoIP.dat", C.Path.GeoIP()},
+		{"GeoSite.dat", C.Path.GeoSite()},
+		{"MMDB", C.Path.MMDB()},
+		{"ASN.mmdb", C.Path.ASN()},
+	}
+	for _, check := range geoChecks {
+		status := GeoFileStatus{Name: check.name, Path: check.path}
+		if check.path != "" {
+			if stat, err := os.Stat(check.path); err == nil {
+				status.Exists = true
+				status.Size = stat.Size()
+			}
+		}
+		report.GeoFiles = append(report.GeoFiles, status)
+	}
+	usesGeoIP, usesGeoSite := false, false
+	for _, rule := range tunnel.Rules() {
+		switch rule.RuleType() {
+		case C.GEOIP, C.SrcGEOIP:
+			usesGeoIP = true
+		case C.GEOSITE:
+			usesGeoSite = true
+		}
+	}
+	if raw.DNS.Enable && raw.DNS.FallbackFilter.GeoIP {
+		usesGeoIP = true
+	}
+	if len(raw.DNS.FallbackFilter.GeoSite) > 0 {
+		usesGeoSite = true
+	}
+	if usesGeoIP {
+		path := C.Path.MMDB()
+		if raw.GeodataMode {
+			path = C.Path.GeoIP()
+		}
+		if path == "" {
+			addWarning("warning", "geo", "GeoIP 数据库缺失", "配置使用了 GeoIP，但未找到 GeoIP 数据库文件", path, "#/settings", nil)
+		} else if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			addWarning("warning", "geo", "GeoIP 数据库缺失", "配置使用了 GeoIP，但数据库文件不存在："+path, path, "#/settings", nil)
+		}
+	}
+	if usesGeoSite {
+		path := C.Path.GeoSite()
+		if path == "" {
+			addWarning("warning", "geo", "GeoSite 数据库缺失", "配置使用了 GeoSite，但未找到 GeoSite.dat", path, "#/settings", nil)
+		} else if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			addWarning("warning", "geo", "GeoSite 数据库缺失", "配置使用了 GeoSite，但数据库文件不存在："+path, path, "#/settings", nil)
+		}
+	}
+
+	// Rule references
+	ruleCheck := RuleCheckDiagnostics{SubRuleGroups: len(tunnel.SubRules())}
+	proxies := tunnel.Proxies()
+	ruleProviders := tunnel.RuleProviders()
+	missingProviderSet := map[string]struct{}{}
+	missingTargetSet := map[string]struct{}{}
+	checkRule := func(rule C.Rule) {
+		ruleCheck.Total++
+		for _, providerName := range rule.ProviderNames() {
+			if _, ok := ruleProviders[providerName]; !ok {
+				missingProviderSet[providerName] = struct{}{}
+			}
+		}
+		if rule.RuleType() == C.SubRules {
+			return
+		}
+		if target := rule.Adapter(); target != "" {
+			if _, ok := proxies[target]; !ok {
+				missingTargetSet[target] = struct{}{}
+			}
+		}
+	}
+	for _, rule := range tunnel.Rules() {
+		checkRule(rule)
+	}
+	for _, subRules := range tunnel.SubRules() {
+		for _, rule := range subRules {
+			ruleCheck.SubRuleCount++
+			checkRule(rule)
+		}
+	}
+	for name := range missingProviderSet {
+		ruleCheck.MissingProviders = append(ruleCheck.MissingProviders, name)
+	}
+	for name := range missingTargetSet {
+		ruleCheck.MissingTargets = append(ruleCheck.MissingTargets, name)
+	}
+	sort.Strings(ruleCheck.MissingProviders)
+	sort.Strings(ruleCheck.MissingTargets)
+	if len(ruleCheck.MissingProviders) > 0 {
+		addWarning("error", "rule", "规则引用的 Provider 缺失",
+			"以下规则 Provider 未被加载："+strings.Join(ruleCheck.MissingProviders, ", "),
+			strings.Join(ruleCheck.MissingProviders, ","), "#/providers?tab=rule", nil)
+	}
+	if len(ruleCheck.MissingTargets) > 0 {
+		addWarning("error", "rule", "规则目标代理缺失",
+			"以下规则目标不在当前代理列表中："+strings.Join(ruleCheck.MissingTargets, ", "),
+			strings.Join(ruleCheck.MissingTargets, ","), "#/rules", nil)
+	}
+	report.RuleCheck = ruleCheck
+	if raw.DNS.Enable && resolver.DefaultResolver == nil && !paused {
+		addWarning("warning", "dns", "DNS 解析器未初始化",
+			"DNS 已在配置中启用，但当前解析器未就绪，请检查 DNS 配置或查看日志", "dns", "#/dns", nil)
+	}
+
+	report.Network = network
+	for _, warning := range report.Warnings {
+		if warning.Severity == "error" {
+			report.Status = "error"
+			break
+		}
+		if warning.Severity == "warning" {
+			report.Status = "warning"
+		}
+	}
+	return report
+}
+
+func getConfigHealth(w http.ResponseWriter, r *http.Request) {
+	render.JSON(w, r, buildHealthReport())
+}
+
+// ---------- Top stats ----------
+
+type TopStat struct {
+	Name        string `json:"name"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	Total       int64  `json:"total"`
+	Connections int    `json:"connections"`
+}
+
+type TopRuleStat struct {
+	Index  int    `json:"index"`
+	Rule   string `json:"rule"`
+	Target string `json:"target"`
+	Hits   uint64 `json:"hits"`
+	Misses uint64 `json:"misses"`
+}
+
+type TopStats struct {
+	TopDomains []TopStat     `json:"topDomains"`
+	TopProxies []TopStat     `json:"topProxies"`
+	TopRules   []TopRuleStat `json:"topRules"`
+	UpdatedAt  time.Time     `json:"updatedAt"`
+}
+
+type connBytes struct {
+	up   int64
+	down int64
+}
+
+type topStatsAccumulator struct {
+	mu      sync.Mutex
+	domains map[string]*TopStat
+	proxies map[string]*TopStat
+	prev    map[string]connBytes
+}
+
+var (
+	topStatsAcc = &topStatsAccumulator{
+		domains: map[string]*TopStat{},
+		proxies: map[string]*TopStat{},
+		prev:    map[string]connBytes{},
+	}
+	topStatsOnce sync.Once
+)
+
+func startTopStatsAggregator() {
+	topStatsOnce.Do(func() {
+		go func() {
+			topStatsAcc.scan()
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				topStatsAcc.scan()
+			}
+		}()
+	})
+}
+
+func connectionChainDisplay(chain C.Chain) string {
+	parts := make([]string, 0, len(chain))
+	for i := len(chain) - 1; i >= 0; i-- {
+		if chain[i] != "" {
+			parts = append(parts, chain[i])
+		}
+	}
+	if len(parts) == 0 {
+		return "DIRECT"
+	}
+	return strings.Join(parts, " → ")
+}
+
+func (a *topStatsAccumulator) scan() {
+	type currentConn struct {
+		bytes connBytes
+		info  *statistic.TrackerInfo
+	}
+	current := map[string]currentConn{}
+	statistic.DefaultManager.Range(func(tracker statistic.Tracker) bool {
+		info := tracker.Info()
+		if info == nil {
+			return true
+		}
+		current[tracker.ID()] = currentConn{
+			bytes: connBytes{up: info.UploadTotal.Load(), down: info.DownloadTotal.Load()},
+			info:  info,
+		}
+		return true
+	})
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, conn := range current {
+		prev, existed := a.prev[id]
+		delta := connBytes{}
+		if !existed {
+			delta = conn.bytes
+		} else {
+			delta.up = conn.bytes.up - prev.up
+			delta.down = conn.bytes.down - prev.down
+			if delta.up < 0 {
+				delta.up = 0
+			}
+			if delta.down < 0 {
+				delta.down = 0
+			}
+		}
+		if delta.up == 0 && delta.down == 0 {
+			continue
+		}
+		meta := conn.info.Metadata
+		domain := ""
+		if meta != nil {
+			domain = meta.Host
+			if domain == "" {
+				domain = meta.SniffHost
+			}
+			if domain == "" && meta.DstIP.IsValid() {
+				domain = meta.DstIP.String()
+			}
+		}
+		if domain != "" {
+			entry := a.domains[domain]
+			if entry == nil {
+				entry = &TopStat{Name: domain}
+				a.domains[domain] = entry
+			}
+			if !existed {
+				entry.Connections++
+			}
+			entry.Upload += delta.up
+			entry.Download += delta.down
+			entry.Total = entry.Upload + entry.Download
+		}
+		proxyChain := connectionChainDisplay(conn.info.Chain)
+		entry := a.proxies[proxyChain]
+		if entry == nil {
+			entry = &TopStat{Name: proxyChain}
+			a.proxies[proxyChain] = entry
+		}
+		if !existed {
+			entry.Connections++
+		}
+		entry.Upload += delta.up
+		entry.Download += delta.down
+		entry.Total = entry.Upload + entry.Download
+	}
+	a.prev = make(map[string]connBytes, len(current))
+	for id, conn := range current {
+		a.prev[id] = conn.bytes
+	}
+}
+
+func topStatsFromMap(stats map[string]*TopStat, limit int) []TopStat {
+	list := make([]TopStat, 0, len(stats))
+	for _, stat := range stats {
+		list = append(list, *stat)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Total == list[j].Total {
+			return list[i].Name < list[j].Name
+		}
+		return list[i].Total > list[j].Total
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list
+}
+
+func buildTopStats(limit int) TopStats {
+	startTopStatsAggregator()
+	topStatsAcc.mu.Lock()
+	domains := topStatsFromMap(topStatsAcc.domains, limit)
+	proxies := topStatsFromMap(topStatsAcc.proxies, limit)
+	topStatsAcc.mu.Unlock()
+
+	rules := make([]TopRuleStat, 0, len(tunnel.Rules()))
+	for index, rule := range tunnel.Rules() {
+		name := rule.RuleType().String()
+		if payload := rule.Payload(); payload != "" {
+			name += "(" + payload + ")"
+		}
+		stat := TopRuleStat{Index: index, Rule: name, Target: rule.Adapter()}
+		if ruleWrapper, ok := rule.(C.RuleWrapper); ok {
+			stat.Hits = ruleWrapper.HitCount()
+			stat.Misses = ruleWrapper.MissCount()
+		}
+		rules = append(rules, stat)
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		if rules[i].Hits == rules[j].Hits {
+			return rules[i].Index < rules[j].Index
+		}
+		return rules[i].Hits > rules[j].Hits
+	})
+	if len(rules) > limit {
+		rules = rules[:limit]
+	}
+	return TopStats{TopDomains: domains, TopProxies: proxies, TopRules: rules, UpdatedAt: time.Now()}
+}
+
+func getTopStats(w http.ResponseWriter, r *http.Request) {
+	limit := 5
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	render.JSON(w, r, buildTopStats(limit))
+}
+
+func startOverviewBackgroundTasks() {
+	startTrafficHistory()
+	startTopStatsAggregator()
+}

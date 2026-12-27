@@ -45,6 +45,20 @@ func (c *cachefileStore) Exist(ip netip.Addr) bool {
 // already persistence
 func (c *cachefileStore) CloneTo(store store) {}
 
+func (c *cachefileStore) Entries() []Entry {
+	items, err := c.cache.List()
+	if err != nil {
+		return nil
+	}
+	entries := make([]Entry, 0, len(items))
+	for _, item := range items {
+		if addr, err := netip.ParseAddr(item.IP); err == nil {
+			entries = append(entries, Entry{Host: item.Host, IP: addr})
+		}
+	}
+	return entries
+}
+
 // FlushFakeIP implements store.FlushFakeIP
 func (c *cachefileStore) FlushFakeIP() error {
 	return c.cache.FlushFakeIP()

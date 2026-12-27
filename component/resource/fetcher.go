@@ -20,21 +20,76 @@ import (
 type Parser[V any] func([]byte) (V, error)
 type BundleFile func() (fs.File, error)
 
+// FetcherStatus exposes the latest fetch/update status of a Fetcher.
+type FetcherStatus struct {
+	LastError     string     `json:"lastError,omitempty"`
+	LastErrorAt   *time.Time `json:"lastErrorAt,omitempty"`
+	LastSuccessAt *time.Time `json:"lastSuccessAt,omitempty"`
+}
+
 type Fetcher[V any] struct {
-	ctx          context.Context
-	ctxCancel    context.CancelFunc
-	resourceType string
-	name         string
-	vehicle      P.Vehicle
-	bundleFile   BundleFile
-	updatedAt    time.Time
-	hash         utils.HashType
-	parser       Parser[V]
-	interval     time.Duration
-	onUpdate     func(V)
-	watcher      *fswatch.Watcher
-	loadBufMutex sync.Mutex
-	backoff      slowdown.Backoff
+	ctx           context.Context
+	ctxCancel     context.CancelFunc
+	resourceType  string
+	name          string
+	vehicle       P.Vehicle
+	bundleFile    BundleFile
+	updatedAt     time.Time
+	hash          utils.HashType
+	parser        Parser[V]
+	interval      time.Duration
+	onUpdate      func(V)
+	watcher       *fswatch.Watcher
+	loadBufMutex  sync.Mutex
+	statusMutex   sync.RWMutex
+	lastError     string
+	lastErrorAt   time.Time
+	lastSuccessAt time.Time
+	backoff       slowdown.Backoff
+}
+
+func (f *Fetcher[V]) Status() FetcherStatus {
+	f.statusMutex.RLock()
+	defer f.statusMutex.RUnlock()
+	status := FetcherStatus{LastError: f.lastError}
+	if !f.lastErrorAt.IsZero() {
+		t := f.lastErrorAt
+		status.LastErrorAt = &t
+	}
+	if !f.lastSuccessAt.IsZero() {
+		t := f.lastSuccessAt
+		status.LastSuccessAt = &t
+	}
+	return status
+}
+
+func (f *Fetcher[V]) setStatusError(err error) {
+	if err == nil {
+		return
+	}
+	now := time.Now()
+	f.statusMutex.Lock()
+	f.lastError = err.Error()
+	f.lastErrorAt = now
+	f.statusMutex.Unlock()
+}
+
+func (f *Fetcher[V]) setStatusSuccess(at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	f.statusMutex.Lock()
+	f.lastError = ""
+	f.lastErrorAt = time.Time{}
+	f.lastSuccessAt = at
+	f.updatedAt = at
+	f.statusMutex.Unlock()
+}
+
+func (f *Fetcher[V]) setUpdatedAt(at time.Time) {
+	f.statusMutex.Lock()
+	f.updatedAt = at
+	f.statusMutex.Unlock()
 }
 
 func (f *Fetcher[V]) Name() string {
@@ -50,6 +105,8 @@ func (f *Fetcher[V]) VehicleType() P.VehicleType {
 }
 
 func (f *Fetcher[V]) UpdatedAt() time.Time {
+	f.statusMutex.RLock()
+	defer f.statusMutex.RUnlock()
 	return f.updatedAt
 }
 
@@ -59,7 +116,7 @@ func (f *Fetcher[V]) Initial() (V, error) {
 		buf, err := os.ReadFile(f.vehicle.Path())
 		modTime := stat.ModTime()
 		contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), false)
-		f.updatedAt = modTime // reset updatedAt to file's modTime
+		f.setUpdatedAt(modTime) // reset updatedAt to file's modTime
 
 		if err == nil {
 			err = f.startPullLoop(time.Since(modTime) > f.interval)
@@ -81,7 +138,7 @@ func (f *Fetcher[V]) Initial() (V, error) {
 				modTime = stat.ModTime()
 			}
 			contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), true)
-			f.updatedAt = modTime // reset updatedAt to file's modTime
+			f.setUpdatedAt(modTime) // reset updatedAt to file's modTime
 
 			if err == nil {
 				log.Infoln("[Provider] %s extract successful from bundle file", f.Name())
@@ -117,6 +174,7 @@ func (f *Fetcher[V]) Update() (V, bool, error) {
 	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
+		f.setStatusError(err)
 		return lo.Empty[V](), false, err
 	}
 	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
@@ -135,8 +193,8 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 		if updateFile {
 			_ = os.Chtimes(f.vehicle.Path(), now, now)
 		}
-		f.updatedAt = now
 		f.backoff.Reset() // no error, reset backoff
+		f.setStatusSuccess(now)
 		return lo.Empty[V](), true, nil
 	}
 
@@ -147,17 +205,19 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 	contents, err := f.parser(buf)
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
+		f.setStatusError(err)
 		return lo.Empty[V](), false, err
 	}
 	f.backoff.Reset() // no error, reset backoff
 
 	if updateFile {
 		if err = f.vehicle.Write(buf); err != nil {
+			f.setStatusError(err)
 			return lo.Empty[V](), false, err
 		}
 	}
-	f.updatedAt = now
 	f.hash = hash
+	f.setStatusSuccess(now)
 
 	if f.onUpdate != nil {
 		f.onUpdate(contents)

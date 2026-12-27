@@ -11,6 +11,7 @@ import {
   RefreshCw,
   ScrollText,
   Settings2,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   Waypoints,
@@ -28,6 +29,7 @@ export type RouteKey =
   | 'sources'
   | 'logs'
   | 'dns'
+  | 'diagnostics'
   | 'advanced'
   | 'settings';
 
@@ -46,6 +48,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'sources', label: '配置源', icon: Database },
   { key: 'logs', label: '日志', icon: ScrollText },
   { key: 'dns', label: 'DNS', icon: Globe2 },
+  { key: 'diagnostics', label: '配置体检', icon: ShieldCheck },
   { key: 'advanced', label: '高级配置', icon: SlidersHorizontal },
   { key: 'settings', label: '配置', icon: Settings2 },
 ];
@@ -58,7 +61,8 @@ const PAGE_META: Record<RouteKey, { title: string; subtitle: string }> = {
   providers: { title: '订阅', subtitle: '管理代理提供者与规则集提供者' },
   sources: { title: '配置源', subtitle: '管理本地/远程 Clash 配置源与本地服务配置' },
   logs: { title: '日志', subtitle: '实时查看内核日志输出' },
-  dns: { title: 'DNS', subtitle: '查询 DNS 记录、DNS 配置覆盖与缓存清理' },
+  dns: { title: 'DNS', subtitle: '查询 DNS 记录、DNS 配置覆盖、Fake-IP 与缓存清理' },
+  diagnostics: { title: '配置体检', subtitle: '聚合检查配置源、Provider、规则引用、端口监听、TUN 与 Geo 文件' },
   advanced: { title: '高级配置', subtitle: '高级内核参数、嗅探、Hosts、监听、端口转发与实验功能' },
   settings: { title: '配置', subtitle: '修改运行参数、TUN 与配置文件' },
 };

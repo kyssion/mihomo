@@ -27,6 +27,8 @@ func configRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getConfigs)
 	r.Get("/proxy", getProxyControl)
+	r.Get("/summary", getConfigSummary)
+	r.Get("/health", getConfigHealth)
 	r.Post("/diff", diffConfigs)
 	if !embedMode { // disallow update/patch configs in embed mode
 		r.Put("/", updateConfigs)

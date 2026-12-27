@@ -3,8 +3,14 @@ package route
 import (
 	"context"
 	"math"
+	"strconv"
+	"strings"
 
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
+	"github.com/metacubex/mihomo/config"
+	mihomoDNS "github.com/metacubex/mihomo/dns"
+	"github.com/metacubex/mihomo/hub/configmanager"
 
 	"github.com/metacubex/chi"
 	"github.com/metacubex/chi/render"
@@ -16,7 +22,96 @@ import (
 func dnsRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/query", queryDNS)
+	r.Get("/status", getDNSStatus)
+	r.Get("/fakeip", listFakeIP)
 	return r
+}
+
+func currentRawDNS() config.RawDNS {
+	var raw *config.RawConfig
+	if m := configmanager.Current(); m != nil {
+		raw = m.EffectiveRaw()
+	}
+	if raw == nil {
+		return config.DefaultRawConfig().DNS
+	}
+	return raw.DNS
+}
+
+func getDNSStatus(w http.ResponseWriter, r *http.Request) {
+	rawDNS := currentRawDNS()
+	render.JSON(w, r, render.M{
+		"running":                 resolver.DefaultResolver != nil,
+		"enable":                  rawDNS.Enable,
+		"listen":                  rawDNS.Listen,
+		"enhanced-mode":           rawDNS.EnhancedMode.String(),
+		"nameserver":              rawDNS.NameServer,
+		"fallback":                rawDNS.Fallback,
+		"default-nameserver":      rawDNS.DefaultNameserver,
+		"nameserver-policy":       rawDNS.NameServerPolicy,
+		"proxy-server-nameserver": rawDNS.ProxyServerNameserver,
+		"direct-nameserver":       rawDNS.DirectNameServer,
+		"fake-ip-range":           rawDNS.FakeIPRange,
+		"fake-ip-range6":          rawDNS.FakeIPRange6,
+		"fake-ip-enabled":         resolver.FakeIPEnabled(),
+		"fake-ip-ttl":             rawDNS.FakeIPTTL,
+		"cache-algorithm":         rawDNS.CacheAlgorithm,
+		"cache-max-size":          rawDNS.CacheMaxSize,
+		"prefer-h3":               rawDNS.PreferH3,
+		"ipv6":                    rawDNS.IPv6,
+		"respect-rules":           rawDNS.RespectRules,
+		"use-hosts":               rawDNS.UseHosts,
+		"use-system-hosts":        rawDNS.UseSystemHosts,
+		"fallback-filter":         rawDNS.FallbackFilter,
+		"listen-routing-mark":     rawDNS.ListenRoutingMark,
+		"direct-follow-policy":    rawDNS.DirectNameServerFollowPolicy,
+	})
+}
+
+func listFakeIP(w http.ResponseWriter, r *http.Request) {
+	var entries []cachefile.FakeIPEntry
+	if resolver.DefaultHostMapper != nil {
+		for _, entry := range mihomoDNS.ListFakeIP() {
+			entries = append(entries, cachefile.FakeIPEntry{
+				Host:   entry.Host,
+				IP:     entry.IP,
+				Family: entry.Family,
+			})
+		}
+	} else {
+		cached, err := cachefile.Cache().ListFakeIP()
+		if err != nil {
+			render.Status(r, http.StatusInternalServerError)
+			render.JSON(w, r, newError(err.Error()))
+			return
+		}
+		entries = cached
+	}
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("query")))
+	limit := 200
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	filtered := make([]cachefile.FakeIPEntry, 0, len(entries))
+	for _, entry := range entries {
+		if query == "" || strings.Contains(strings.ToLower(entry.Host), query) || strings.Contains(strings.ToLower(entry.IP), query) {
+			filtered = append(filtered, entry)
+		}
+	}
+	total := len(filtered)
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	render.JSON(w, r, render.M{
+		"enabled": resolver.FakeIPEnabled(),
+		"total":   total,
+		"entries": filtered,
+	})
 }
 
 func queryDNS(w http.ResponseWriter, r *http.Request) {

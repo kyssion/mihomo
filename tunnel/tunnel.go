@@ -198,6 +198,13 @@ func Rules() []C.Rule {
 	return rules
 }
 
+// SubRules returns all sub-rule groups.
+func SubRules() map[string][]C.Rule {
+	configMux.RLock()
+	defer configMux.RUnlock()
+	return subRules
+}
+
 func Listeners() map[string]C.InboundListener {
 	return listeners
 }

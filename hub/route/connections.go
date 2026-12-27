@@ -16,9 +16,26 @@ import (
 func connectionRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getConnections)
+	r.Get("/history", getConnectionHistory)
 	r.Delete("/", closeAllConnections)
 	r.Delete("/{id}", closeConnection)
 	return r
+}
+
+func getConnectionHistory(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	render.JSON(w, r, render.M{
+		"connections": statistic.DefaultManager.RecentlyClosed(limit),
+		"limit":       limit,
+	})
 }
 
 func getConnections(w http.ResponseWriter, r *http.Request) {
@@ -78,8 +95,41 @@ func closeConnection(w http.ResponseWriter, r *http.Request) {
 	render.NoContent(w, r)
 }
 
+func connectionRuleLabel(info *statistic.TrackerInfo) string {
+	if info == nil || info.Rule == "" {
+		return ""
+	}
+	if info.RulePayload != "" {
+		return info.Rule + "(" + info.RulePayload + ")"
+	}
+	return info.Rule
+}
+
+func connectionMatchesProxy(info *statistic.TrackerInfo, proxy string) bool {
+	if info == nil {
+		return false
+	}
+	for _, chain := range info.Chain {
+		if chain == proxy {
+			return true
+		}
+	}
+	return false
+}
+
 func closeAllConnections(w http.ResponseWriter, r *http.Request) {
+	proxyFilter := r.URL.Query().Get("proxy")
+	ruleFilter := r.URL.Query().Get("rule")
 	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
+		if proxyFilter != "" || ruleFilter != "" {
+			info := c.Info()
+			if proxyFilter != "" && !connectionMatchesProxy(info, proxyFilter) {
+				return true
+			}
+			if ruleFilter != "" && connectionRuleLabel(info) != ruleFilter {
+				return true
+			}
+		}
 		_ = c.Close()
 		return true
 	})
