@@ -1,19 +1,14 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { bootstrapDesktop, isDesktopRuntime, openConfigDir, retryDesktopBootstrap } from './lib/desktop';
+import { bootstrapDesktop, openConfigDir, retryDesktopBootstrap } from './lib/desktop';
 import './styles.css';
 
 function Bootstrap() {
-  const desktop = isDesktopRuntime();
-  const [ready, setReady] = useState(!desktop);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!desktop) {
-      setReady(true);
-      return;
-    }
     let active = true;
     bootstrapDesktop()
       .then(() => {
@@ -25,7 +20,7 @@ function Bootstrap() {
     return () => {
       active = false;
     };
-  }, [desktop]);
+  }, []);
 
   if (error) {
     return (

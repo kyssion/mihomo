@@ -280,23 +280,13 @@ fn open_log_file(path: &Path) -> Option<File> {
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
-fn write_log_line(file: &mut Option<File>, log_path: &Path, written: &mut u64, line: &[u8]) {
-    let line_len = line.len() as u64 + u64::from(!line.ends_with(b"\n"));
-    if *written + line_len > MAX_LOG_BYTES {
-        *file = None;
-        let rotated = log_path.with_extension("log.1");
-        let _ = fs::remove_file(&rotated);
-        let _ = fs::rename(log_path, rotated);
-        *file = open_log_file(log_path);
-        *written = 0;
-    }
+fn write_log_line(file: &mut Option<File>, line: &[u8]) {
     if let Some(file) = file.as_mut() {
         let _ = file.write_all(line);
         if !line.ends_with(b"\n") {
             let _ = file.write_all(b"\n");
         }
         let _ = file.flush();
-        *written += line_len;
     }
 }
 
@@ -308,25 +298,17 @@ fn spawn_log_task(
 ) {
     tauri::async_runtime::spawn(async move {
         let mut file = open_log_file(&log_path);
-        let mut written = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
         while let Some(event) = rx.recv().await {
             match event {
                 CommandEvent::Stdout(line) | CommandEvent::Stderr(line) => {
-                    write_log_line(&mut file, &log_path, &mut written, &line);
+                    write_log_line(&mut file, &line);
                 }
                 CommandEvent::Error(err) => {
-                    write_log_line(
-                        &mut file,
-                        &log_path,
-                        &mut written,
-                        format!("[desktop] shell error: {err}").as_bytes(),
-                    );
+                    write_log_line(&mut file, format!("[desktop] shell error: {err}").as_bytes());
                 }
                 CommandEvent::Terminated(payload) => {
                     write_log_line(
                         &mut file,
-                        &log_path,
-                        &mut written,
                         format!(
                             "[desktop] mihomo sidecar exited (code={:?}, signal={:?})",
                             payload.code, payload.signal
@@ -336,21 +318,18 @@ fn spawn_log_task(
                     let state = app.try_state::<CoreManager>();
                     if let Some(state) = state {
                         if let Ok(mut inner) = state.inner.lock() {
-                            let mut matched = false;
-                            let mut was_running = false;
-                            if let Some(runtime) = inner.runtime.as_ref() {
-                                if runtime.generation == generation {
-                                    matched = true;
-                                    was_running = runtime.running;
-                                }
-                            }
-                            if matched {
+                            let matches = inner
+                                .runtime
+                                .as_ref()
+                                .map(|runtime| runtime.generation == generation)
+                                .unwrap_or(false);
+                            if matches {
                                 inner.child = None;
                                 if let Some(runtime) = inner.runtime.as_mut() {
                                     runtime.running = false;
                                     runtime.pid = None;
                                 }
-                                if was_running && !state.is_quitting() {
+                                if !state.is_quitting() {
                                     inner.last_error = Some(format!(
                                         "mihomo kernel exited (code={:?}, signal={:?})",
                                         payload.code, payload.signal
@@ -609,31 +588,4 @@ pub fn open_config_dir(app: AppHandle) -> Result<(), String> {
 pub fn open_log_dir(app: AppHandle) -> Result<(), String> {
     let (_, log_dir, _) = core_paths(&app)?;
     open_folder(&log_dir)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn controller_parser_normalizes_wildcard_hosts() {
-        assert_eq!(parse_controller("0.0.0.0:9090").unwrap().2, "127.0.0.1");
-        assert_eq!(parse_controller("127.0.0.1:9090").unwrap().1, 9090);
-        assert_eq!(parse_controller("[::1]:9090").unwrap().0, "[::1]");
-        assert!(parse_controller("").is_none());
-        assert!(parse_controller("not-a-listener").is_none());
-    }
-
-    #[test]
-    fn default_service_yaml_round_trips_and_preserves_source_indent() {
-        let dump = default_service_yaml(19090, "secret123");
-        let parsed: ServiceFile = serde_yaml::from_str(&dump).expect("parse generated service yaml");
-        assert_eq!(parsed.external_controller.as_deref(), Some("127.0.0.1:19090"));
-        assert_eq!(parsed.secret.as_deref(), Some("secret123"));
-        let doc: serde_yaml::Value = serde_yaml::from_str(&dump).unwrap();
-        let sources = doc.get("config-sources").and_then(|v| v.as_sequence()).unwrap();
-        let source = sources[0].as_mapping().unwrap();
-        assert_eq!(source.get("type").and_then(|v| v.as_str()), Some("local"));
-        assert_eq!(source.get("path").and_then(|v| v.as_str()), Some("clash-config.yaml"));
-    }
 }

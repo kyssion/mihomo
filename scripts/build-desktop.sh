@@ -130,18 +130,10 @@ if [[ -n "$TAGS" ]]; then
 fi
 CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build "${GO_BUILD_ARGS[@]}"
 
-if [[ -z "$BUNDLES" ]]; then
-  case "$GOOS" in
-    darwin) BUNDLES="app,dmg" ;;
-    linux) BUNDLES="deb,appimage" ;;
-    windows) BUNDLES="nsis,msi" ;;
-  esac
-fi
-
 echo "==> Installing desktop build dependencies"
 pnpm --dir desktop install --frozen-lockfile
 
-echo "==> Building Tauri desktop bundle (${BUNDLES})"
+echo "==> Building Tauri desktop bundle"
 TAURI_ARGS=(build)
 if [[ "$DEBUG" -eq 1 ]]; then
   TAURI_ARGS+=(--debug)
@@ -149,7 +141,9 @@ fi
 if [[ -n "$RUST_TARGET" ]]; then
   TAURI_ARGS+=(--target "$RUST_TARGET")
 fi
-TAURI_ARGS+=(--bundles "$BUNDLES")
+if [[ -n "$BUNDLES" ]]; then
+  TAURI_ARGS+=(--bundles "$BUNDLES")
+fi
 if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
   TAURI_ARGS+=("${EXTRA_ARGS[@]}")
 fi
