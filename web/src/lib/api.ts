@@ -2,6 +2,49 @@ const SECRET_KEY = 'mihomo.secret';
 
 let secret = typeof localStorage !== 'undefined' ? localStorage.getItem(SECRET_KEY) ?? '' : '';
 
+interface ApiRuntime {
+  apiBase: string;
+  wsBase: string;
+  desktop: boolean;
+}
+
+const runtime: ApiRuntime = {
+  apiBase: '',
+  wsBase: '',
+  desktop: false,
+};
+
+export interface RuntimeConfig {
+  apiBase?: string;
+  wsBase?: string;
+  secret?: string;
+  desktop?: boolean;
+}
+
+export function configureRuntime(config: RuntimeConfig) {
+  if (config.apiBase !== undefined) {
+    runtime.apiBase = config.apiBase.replace(/\/$/, '');
+  }
+  if (config.wsBase !== undefined) {
+    runtime.wsBase = config.wsBase.replace(/\/$/, '');
+  }
+  if (config.desktop !== undefined) {
+    runtime.desktop = config.desktop;
+  }
+  if (config.secret !== undefined) {
+    setSecret(config.secret);
+  }
+}
+
+export function isDesktopRuntime(): boolean {
+  return runtime.desktop;
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!runtime.apiBase) return path;
+  return `${runtime.apiBase}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export function getSecret(): string {
   return secret;
 }
@@ -50,6 +93,16 @@ async function readErrorMessage(res: Response): Promise<string> {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (runtime.desktop && method === 'POST' && path === '/restart') {
+    const desktopRestart = (window as unknown as { __mihomoDesktopRestart?: () => Promise<void> })
+      .__mihomoDesktopRestart;
+    if (typeof desktopRestart === 'function') {
+      await desktopRestart();
+      return undefined as T;
+    }
+  }
+
   const headers = new Headers(init.headers);
   if (secret) {
     headers.set('Authorization', `Bearer ${secret}`);
@@ -60,7 +113,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers });
+    res = await fetch(resolveApiUrl(path), { ...init, headers });
   } catch (err) {
     throw new ApiError(`无法连接到内核 API: ${(err as Error).message}`, 0);
   }
@@ -111,7 +164,7 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
   }
   let res: Response;
   try {
-    res = await fetch(path, { headers });
+    res = await fetch(resolveApiUrl(path), { headers });
   } catch (err) {
     throw new ApiError(`无法连接到内核 API: ${(err as Error).message}`, 0);
   }
@@ -140,7 +193,8 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
 
 export function buildWsUrl(path: string): string {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = new URL(path, `${scheme}//${location.host}`);
+  const base = runtime.wsBase ? `${runtime.wsBase}/` : `${scheme}//${location.host}`;
+  const url = new URL(path, base);
   if (secret) {
     url.searchParams.set('token', secret);
   }

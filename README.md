@@ -60,6 +60,20 @@ By default, mihomo stores configuration and runtime data in a `mihomo_config` fo
 
 You can still override the directory with `-d <dir>` or `CLASH_HOME_DIR=<dir>`. On Windows, make sure the executable is in a writable folder (for example not `C:\Program Files`), or pass a writable directory such as `-d C:\mihomo_config`, since the kernel creates and writes files inside `mihomo_config` next to the executable.
 
+## Desktop application (Tauri)
+
+A Tauri 2 desktop shell is available under [`desktop/`](desktop/). It bundles the existing web console, launches the Go kernel as a sidecar using a user-writable `mihomo_config` directory, and provides system tray, single-instance, close-to-tray and desktop kernel restart controls.
+
+```shell
+# macOS / Linux
+./scripts/build-desktop.sh
+
+# Windows
+.\scripts\build-desktop.ps1
+```
+
+Prerequisites are Rust (stable), Go, Node.js/pnpm and the platform WebView build dependencies. See [`desktop/README.md`](desktop/README.md) for details and the GitHub Actions desktop workflow.
+
 ## Dashboard roadmap
 
 The built-in console roadmap and capability checklist lives in [`docs/dashboard-roadmap.md`](docs/dashboard-roadmap.md).

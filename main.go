@@ -265,6 +265,7 @@ func main() {
 		log.Fatalln("Parse config error: %s", err.Error())
 	}
 	manager.StartAutoRefresh()
+	startDesktopParentWatchdog(manager)
 
 	if postDown != "" {
 		defer func() {
