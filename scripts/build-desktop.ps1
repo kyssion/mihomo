@@ -85,15 +85,23 @@ try {
     $env:GOARCH = $oldGoarch
 }
 
+if (-not $Bundles) {
+    switch ($goos) {
+        "darwin" { $Bundles = "app,dmg" }
+        "linux" { $Bundles = "deb,appimage" }
+        "windows" { $Bundles = "nsis,msi" }
+    }
+}
+
 Write-Host "==> Installing desktop build dependencies"
 pnpm --dir desktop install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "==> Building Tauri desktop bundle"
+Write-Host "==> Building Tauri desktop bundle ($Bundles)"
 $tauriArgs = @("build")
 if ($DebugBuild) { $tauriArgs += "--debug" }
 if ($Target -ne $HostTriple) { $tauriArgs += @("--target", $Target) }
-if ($Bundles) { $tauriArgs += @("--bundles", $Bundles) }
+$tauriArgs += @("--bundles", $Bundles)
 if ($ExtraArgs) { $tauriArgs += $ExtraArgs }
 pnpm --dir desktop exec tauri @tauriArgs
 exit $LASTEXITCODE
