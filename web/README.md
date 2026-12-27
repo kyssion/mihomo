@@ -10,7 +10,7 @@
 - **连接**：WebSocket 实时连接列表、按主机/IP/规则/进程/代理链搜索、TCP/UDP 过滤、排序、连接详情（完整 metadata）、单条连接关闭与全部关闭
 - **规则**：规则列表、命中/未命中统计、按类型/状态筛选、动态启用/禁用、重置命中统计
 - **订阅**：代理 Provider 与规则 Provider 管理、单个/全部更新、健康检查、节点展开与测速、订阅流量进度
-- **配置源**：管理本地/远程整份 Clash YAML 配置源（订阅 URL、刷新间隔、缓存快照、切换、刷新、删除），并查看/编辑本地服务配置（控制面地址/TLS/Unix/Pipe、路由标记、CORS、secret、前端地址与 TLS 证书等，远程 YAML 无法覆盖；提供服务配置重启入口）
+- **配置源**：管理本地/远程整份 Clash YAML 配置源（订阅 URL、刷新间隔、缓存快照、切换、刷新、复制、重命名、删除）；支持测试连接并校验 YAML、内容查看/编辑（远程只读缓存快照，本地原子保存并校验 YAML）、切换/重载前差异确认（代理/策略组/规则/Provider/端口/TUN/DNS/模式）、失败保留原配置并展示原因、格式化展示订阅流量/到期、下次刷新时间与最近错误历史；配置备份与回滚面板支持手动/自动轻量快照、JSON 下载/导入、逐条恢复与恢复最近备份。服务配置可查看/编辑控制面地址/TLS/Unix/Pipe、路由标记、CORS、secret、前端地址与 TLS 证书等（远程 YAML 无法覆盖；提供服务配置重启入口）
 - **日志**：服务端级别过滤实时日志流、结构化字段展示、关键词/字段搜索、暂停/清空、导出日志与自动滚动
 - **DNS**：DNS 配置覆盖面板（启用/增强模式、Fake-IP 过滤与 TTL、nameserver/fallback/default-nameserver/nameserver-policy、proxy/direct nameserver、监听与缓存设置，可保存并重载或恢复跟随配置源），以及通过内核 DNS 解析器查询 A/AAAA/CNAME/MX/TXT 等记录、清空 DNS 与 Fake-IP 缓存
 - **高级配置**：高级运行设置（unified-delay、routing-mark、入站 TFO/MPTCP、认证、全局 UA、ETag、Keep-Alive、Geo 自动更新与加载器）、完整 Sniffer 协议/端口/跳过规则、Hosts 增删改与批量导入、自定义 listeners、tunnels、NTP、IPTables、Profile、GeoX URL 与 Experimental 选项；均写入本地覆盖并支持恢复跟随配置源

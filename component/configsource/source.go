@@ -198,6 +198,41 @@ func ReadLocal(homeDir string, src config.ConfigSource) ([]byte, error) {
 	return data, nil
 }
 
+// WriteLocal atomically writes a local config source after path safety checks.
+func WriteLocal(homeDir string, src config.ConfigSource, data []byte) error {
+	if src.Type != config.ConfigSourceLocal {
+		return fmt.Errorf("config source %q is not local", src.Name)
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("local config source %q is empty", src.Name)
+	}
+	resolved := config.ResolveSourcePath(homeDir, src.Path)
+	if !C.Path.IsSafePath(resolved) {
+		return fmt.Errorf("config source %q: %w", src.Name, C.Path.ErrNotSafePath(resolved))
+	}
+	return writeFileAtomic(resolved, data, 0o600)
+}
+
+// RenameCache moves a source's cached snapshot and metadata to a new name.
+// It is a no-op when the source has no cached snapshot yet.
+func RenameCache(homeDir, oldName, newName string) error {
+	if oldName == newName {
+		return nil
+	}
+	data, meta, err := ReadRemoteCache(homeDir, oldName)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	meta.Name = newName
+	if err := WriteRemoteCache(homeDir, newName, data, meta); err != nil {
+		return err
+	}
+	return DeleteRemoteCache(homeDir, oldName)
+}
+
 // FetchRemote downloads a remote full Clash YAML config. It does not modify the
 // cache; callers decide whether to persist the snapshot after validation.
 func FetchRemote(ctx context.Context, homeDir string, src config.ConfigSource) (*FetchResult, error) {
@@ -301,6 +336,12 @@ func DeleteRemoteCache(homeDir, name string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ContentSHA256 returns the lowercase hexadecimal SHA-256 digest of data.
+func ContentSHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // MaskURL masks query values and userinfo in a subscription URL for logging.

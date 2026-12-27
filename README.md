@@ -44,6 +44,8 @@ Setting `external-ui` still overrides the embedded console with your own static 
 
 The **配置** page also includes a Storage browser for custom JSON entries in `cache.db` (`GET /storage` lists existing keys with size/update time; entries can be read, formatted, validated, edited or deleted), and a maintenance section showing the actual config locations, reloading the active source, validating/applying temporary YAML (`POST /configs/validate`), Geo updates and restart.
 
+The **配置源** page now includes YAML content preview/editing (`GET/PUT /config-sources/{name}/content`, local sources validated and atomically saved, remote sources read-only cached snapshots with timestamp/SHA-256), pre-switch/reload diff confirmation (`POST /configs/diff`, showing proxy/group/rule/provider/port/TUN/DNS/mode changes), automatic and manual local backups (`GET/POST /backups`, download/import/restore/delete, one-click restore latest, JSON backup wrappers), source connection/YAML validation testing (`POST /config-sources/test`), source copy/rename (`POST /config-sources/{name}/rename`), formatted `Subscription-Userinfo` usage/expiry, next auto-refresh time, and recent refresh error history. Activation/reload failures leave the current running config intact and display the error in the confirmation dialog.
+
 The **DNS** page includes a local DNS override panel (`enable`, `enhanced-mode`, `fake-ip-range/filter/ttl`, `nameserver`, `fallback`, `default-nameserver`, `nameserver-policy`, `proxy-server-nameserver`, `direct-nameserver`, `listen`, cache and fallback-filter options). The **高级配置** page covers full Sniffer configuration (protocol ports and force/skip rules), advanced General settings (`unified-delay`, `routing-mark`, authentication, keep-alive, global UA, ETag, geo auto-update/geodata loader), Hosts (add/edit/delete/import), custom `listeners`, `tunnels`, NTP, IPTables, Profile, GeoX URLs and Experimental options. All of these are stored in `service.yaml` overrides, validated against the active config source before saving, and can be reset to follow the source via `PATCH /service` (`apply: false` saves without reloading). `GET /service` returns both local overrides and the currently effective values.
 
 Local client settings edited through the Web console or `PATCH /configs` (ports, mode, log-level, IPv6, sniffing, TUN, TUIC, allow-lan, bind-address, auth/LAN CIDRs, etc.) are applied immediately and persisted into `<home>/service.yaml`. They override the same-named fields from the active Clash YAML — including remote subscriptions — so restarting or activating another config source keeps local client capabilities consistent. The **配置** page provides a one-click restore action (`POST /configs/reset`) that reloads and reapplies the active config source (or the explicit `-f` config) while keeping the persisted local overrides. Service-owned settings edited on the **配置源** page (including control-plane TLS/Unix/Pipe/routing-mark/CORS settings and certificate options) are also persisted to `<home>/service.yaml`; a restart button is available there because control-plane listener changes require a restart.
@@ -77,6 +79,17 @@ When `-f` / `-config` / stdin is explicitly provided, it overrides the active co
 GET  /service
 PUT  /service
 PATCH /service
+GET  /config-sources/{name}/content
+PUT  /config-sources/{name}/content
+POST /config-sources/test
+POST /config-sources/{name}/rename
+POST /configs/diff
+GET  /backups
+POST /backups
+POST /backups/import
+GET  /backups/{id}/download
+POST /backups/{id}/restore
+DELETE /backups/{id}
 GET  /config-sources
 PUT  /config-sources/{name}
 DELETE /config-sources/{name}

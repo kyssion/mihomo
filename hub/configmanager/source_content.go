@@ -1,0 +1,346 @@
+package configmanager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/metacubex/mihomo/component/configsource"
+	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
+)
+
+// SourceContent is the editable content or cached snapshot of a config source.
+type SourceContent struct {
+	Name                 string     `json:"name"`
+	Type                 string     `json:"type"`
+	ReadOnly             bool       `json:"readonly"`
+	Snapshot             bool       `json:"snapshot,omitempty"`
+	Path                 string     `json:"path,omitempty"`
+	Content              string     `json:"content"`
+	Size                 int        `json:"size"`
+	SHA256               string     `json:"sha256"`
+	UpdatedAt            *time.Time `json:"updatedAt,omitempty"`
+	CheckedAt            *time.Time `json:"checkedAt,omitempty"`
+	SubscriptionUserInfo string     `json:"subscription-user-info,omitempty"`
+}
+
+// SourceTestResult is the result of testing a config source connection and
+// validating its YAML without persisting it.
+type SourceTestResult struct {
+	Status               string     `json:"status"`
+	Type                 string     `json:"type"`
+	Size                 int        `json:"size"`
+	SHA256               string     `json:"sha256"`
+	UpdatedAt            *time.Time `json:"updatedAt,omitempty"`
+	SubscriptionUserInfo string     `json:"subscription-user-info,omitempty"`
+}
+
+func (m *Manager) sourceConfig(name string) (*config.ConfigSource, error) {
+	m.mu.RLock()
+	svc := m.service
+	m.mu.RUnlock()
+	if svc == nil {
+		return nil, errors.New("service config is not initialized")
+	}
+	src, ok := svc.FindSource(name)
+	if !ok {
+		return nil, fmt.Errorf("config source %q not found", name)
+	}
+	copy := *src
+	return &copy, nil
+}
+
+// ReadSourceContent returns the local source file content or the cached remote
+// snapshot content.
+func (m *Manager) ReadSourceContent(name string) (*SourceContent, error) {
+	src, err := m.sourceConfig(name)
+	if err != nil {
+		return nil, err
+	}
+	switch src.Type {
+	case config.ConfigSourceLocal:
+		resolved := config.ResolveSourcePath(m.homeDir, src.Path)
+		if !C.Path.IsSafePath(resolved) {
+			return nil, fmt.Errorf("config source %q: %w", src.Name, C.Path.ErrNotSafePath(resolved))
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			return nil, err
+		}
+		info := &SourceContent{
+			Name:     src.Name,
+			Type:     src.Type,
+			ReadOnly: false,
+			Path:     resolved,
+			Content:  string(data),
+			Size:     len(data),
+			SHA256:   configsource.ContentSHA256(data),
+		}
+		if stat, statErr := os.Stat(resolved); statErr == nil {
+			updated := stat.ModTime()
+			info.UpdatedAt = &updated
+		}
+		return info, nil
+	case config.ConfigSourceRemote:
+		data, meta, err := configsource.ReadRemoteCache(m.homeDir, src.Name)
+		if err != nil {
+			return nil, err
+		}
+		sha := meta.SHA256
+		if sha == "" {
+			sha = configsource.ContentSHA256(data)
+		}
+		info := &SourceContent{
+			Name:                 src.Name,
+			Type:                 src.Type,
+			ReadOnly:             true,
+			Snapshot:             true,
+			Content:              string(data),
+			Size:                 len(data),
+			SHA256:               sha,
+			SubscriptionUserInfo: meta.SubscriptionUserInfo,
+		}
+		if !meta.UpdatedAt.IsZero() {
+			updated := meta.UpdatedAt
+			info.UpdatedAt = &updated
+		}
+		if !meta.CheckedAt.IsZero() {
+			checked := meta.CheckedAt
+			info.CheckedAt = &checked
+		}
+		return info, nil
+	default:
+		return nil, fmt.Errorf("unsupported config source type %q", src.Type)
+	}
+}
+
+// WriteSourceContent validates and atomically saves a local config source file.
+// When apply is true and the source is active, the active config is reapplied.
+func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, apply bool) (*SourceContent, bool, error) {
+	src, err := m.sourceConfig(name)
+	if err != nil {
+		return nil, false, err
+	}
+	if src.Type != config.ConfigSourceLocal {
+		return nil, false, fmt.Errorf("config source %q is remote and read-only; refresh it to update its cached snapshot", name)
+	}
+	data := []byte(content)
+	if len(data) == 0 {
+		return nil, false, fmt.Errorf("local config source %q is empty", name)
+	}
+	if err := m.validateClashYAML(data); err != nil {
+		return nil, false, err
+	}
+	resolved := config.ResolveSourcePath(m.homeDir, src.Path)
+	if !C.Path.IsSafePath(resolved) {
+		return nil, false, fmt.Errorf("config source %q: %w", name, C.Path.ErrNotSafePath(resolved))
+	}
+	oldData, readErr := os.ReadFile(resolved)
+	if readErr == nil && len(oldData) > 0 {
+		if _, err := m.addBackup(BackupKindConfigSource, filepath.Base(resolved), name, "before-edit", oldData); err != nil {
+			log.Warnln("[Backup] snapshot config source %q before edit failed: %s", name, err.Error())
+		}
+	}
+	if err := configsource.WriteLocal(m.homeDir, *src, data); err != nil {
+		return nil, false, err
+	}
+	applied := false
+	svc := m.Service()
+	isActive := svc != nil && svc.ActiveConfigSource == name
+	if apply && isActive && !m.explicit {
+		if err := m.RefreshSource(ctx, name); err != nil {
+			if readErr == nil {
+				_ = configsource.WriteLocal(m.homeDir, *src, oldData)
+			} else {
+				_ = os.Remove(resolved)
+			}
+			return nil, false, err
+		}
+		applied = true
+	} else {
+		if err := configsource.WriteSourceState(m.homeDir, name, data); err != nil {
+			log.Warnln("[ConfigSource] write source state %q failed: %s", name, err.Error())
+		}
+		m.clearError(name)
+	}
+	info, err := m.ReadSourceContent(name)
+	if err != nil {
+		return nil, applied, err
+	}
+	return info, applied, nil
+}
+
+func (m *Manager) validateClashYAML(data []byte) error {
+	if len(data) == 0 {
+		return errors.New("configuration is empty")
+	}
+	svc := m.Service()
+	if _, err := config.ParseWithService(data, svc); err != nil {
+		return err
+	}
+	return nil
+}
+
+// TestSource tests a source definition (fetching remote URLs without saving a
+// cache snapshot) and validates the resulting Clash YAML.
+func (m *Manager) TestSource(ctx context.Context, src config.ConfigSource) (*SourceTestResult, error) {
+	src.Type = strings.ToLower(strings.TrimSpace(src.Type))
+	switch src.Type {
+	case config.ConfigSourceLocal:
+		if strings.TrimSpace(src.Path) == "" {
+			return nil, errors.New("local path is required")
+		}
+		resolved := config.ResolveSourcePath(m.homeDir, src.Path)
+		if !C.Path.IsSafePath(resolved) {
+			return nil, C.Path.ErrNotSafePath(resolved)
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.validateClashYAML(data); err != nil {
+			return nil, err
+		}
+		result := &SourceTestResult{
+			Status: "ok",
+			Type:   config.ConfigSourceLocal,
+			Size:   len(data),
+			SHA256: configsource.ContentSHA256(data),
+		}
+		if stat, statErr := os.Stat(resolved); statErr == nil {
+			updated := stat.ModTime()
+			result.UpdatedAt = &updated
+		}
+		return result, nil
+	case config.ConfigSourceRemote:
+		if strings.TrimSpace(src.URL) == "" {
+			return nil, errors.New("remote url is required")
+		}
+		u, err := url.Parse(strings.TrimSpace(src.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, errors.New("invalid remote url")
+		}
+		// Use a synthetic name so testing never reads or writes the cache of
+		// the real source being edited.
+		testSrc := src
+		testSrc.Name = "__connection_test__"
+		res, err := configsource.FetchRemote(ctx, m.homeDir, testSrc)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.validateClashYAML(res.Data); err != nil {
+			return nil, fmt.Errorf("YAML validation failed: %w", err)
+		}
+		result := &SourceTestResult{
+			Status:               "ok",
+			Type:                 config.ConfigSourceRemote,
+			Size:                 len(res.Data),
+			SHA256:               configsource.ContentSHA256(res.Data),
+			SubscriptionUserInfo: res.Meta.SubscriptionUserInfo,
+		}
+		if !res.Meta.UpdatedAt.IsZero() {
+			updated := res.Meta.UpdatedAt
+			result.UpdatedAt = &updated
+		}
+		return result, nil
+	default:
+		return nil, fmt.Errorf("unsupported config source type %q (use local or remote)", src.Type)
+	}
+}
+
+// RenameSource renames a config source, preserving its cache snapshot and
+// active state.
+func (m *Manager) RenameSource(oldName, newName string) error {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" {
+		return errors.New("config source name is required")
+	}
+	if newName == "" {
+		return errors.New("new config source name is required")
+	}
+	if strings.ContainsAny(newName, "/\\") {
+		return errors.New("config source name must not contain path separators")
+	}
+	if oldName == newName {
+		return nil
+	}
+	m.backupServiceFile("before-source-rename", oldName)
+	m.mu.Lock()
+	if m.service == nil {
+		m.mu.Unlock()
+		return errors.New("service config is not initialized")
+	}
+	clone, err := cloneServiceConfig(m.service)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	idx := -1
+	for i := range clone.ConfigSources {
+		if clone.ConfigSources[i].Name == newName {
+			m.mu.Unlock()
+			return fmt.Errorf("config source %q already exists", newName)
+		}
+		if clone.ConfigSources[i].Name == oldName {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("config source %q not found", oldName)
+	}
+	clone.ConfigSources[idx].Name = newName
+	if clone.ActiveConfigSource == oldName {
+		clone.ActiveConfigSource = newName
+	}
+	if err := clone.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := config.SaveServiceConfig(m.servicePath, clone); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	wasActive := m.service.ActiveConfigSource == oldName
+	m.service = clone
+	m.serviceFromFile = true
+	if m.currentSource == oldName {
+		m.currentSource = newName
+	}
+	m.moveSourceRuntimeStateLocked(oldName, newName)
+	m.mu.Unlock()
+	if err := configsource.RenameCache(m.homeDir, oldName, newName); err != nil {
+		log.Warnln("[ConfigSource] rename cache %q -> %q failed: %s", oldName, newName, err.Error())
+	}
+	if wasActive {
+		m.RestartRefresh()
+	}
+	return nil
+}
+
+func (m *Manager) moveSourceRuntimeStateLocked(oldName, newName string) {
+	if err, ok := m.lastErrors[oldName]; ok {
+		m.lastErrors[newName] = err
+		delete(m.lastErrors, oldName)
+	}
+	if history, ok := m.errorHistory[oldName]; ok {
+		m.errorHistory[newName] = history
+		delete(m.errorHistory, oldName)
+	}
+	if successAt, ok := m.lastSuccess[oldName]; ok {
+		m.lastSuccess[newName] = successAt
+		delete(m.lastSuccess, oldName)
+	}
+	if fromCache, ok := m.lastFromCache[oldName]; ok {
+		m.lastFromCache[newName] = fromCache
+		delete(m.lastFromCache, oldName)
+	}
+}

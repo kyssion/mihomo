@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -73,11 +74,15 @@ func serviceRouter() http.Handler {
 func configSourceRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getConfigSources)
+	r.Post("/test", testConfigSource)
 	r.Route("/{name}", func(r chi.Router) {
 		r.Put("/", updateConfigSource)
 		r.Delete("/", deleteConfigSource)
 		r.Post("/activate", activateConfigSource)
 		r.Post("/refresh", refreshConfigSource)
+		r.Get("/content", getConfigSourceContent)
+		r.Put("/content", updateConfigSourceContent)
+		r.Post("/rename", renameConfigSource)
 	})
 	return r
 }
@@ -508,10 +513,117 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 	name := getSourceName(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
+	if svc := m.Service(); svc != nil && svc.ActiveConfigSource == name {
+		m.BackupBeforeReload()
+	}
 	if err := m.RefreshSource(ctx, name); err != nil {
 		render.Status(r, http.StatusBadGateway)
 		render.JSON(w, r, newError(err.Error()))
 		return
 	}
 	render.JSON(w, r, render.M{"status": "ok", "source": name})
+}
+
+func getConfigSourceContent(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	info, err := m.ReadSourceContent(getSourceName(r))
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		render.Status(r, status)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, info)
+}
+
+func updateConfigSourceContent(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	var req struct {
+		Content string `json:"content"`
+		Apply   *bool  `json:"apply"`
+	}
+	if err := render.DecodeJSON(r.Body, &req); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	apply := true
+	if req.Apply != nil {
+		apply = *req.Apply
+	}
+	if query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("apply"))); query != "" {
+		apply = query != "false" && query != "0"
+	}
+	info, applied, err := m.WriteSourceContent(r.Context(), getSourceName(r), req.Content, apply)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{
+		"status":  "ok",
+		"applied": applied,
+		"source":  info,
+	})
+}
+
+func testConfigSource(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	var src config.ConfigSource
+	if err := render.DecodeJSON(r.Body, &src); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	result, err := m.TestSource(ctx, src)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, result)
+}
+
+func renameConfigSource(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	var req struct {
+		NewName string `json:"new-name"`
+	}
+	if err := render.DecodeJSON(r.Body, &req); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	oldName := getSourceName(r)
+	if err := m.RenameSource(oldName, req.NewName); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, render.M{"status": "ok", "name": strings.TrimSpace(req.NewName)})
 }

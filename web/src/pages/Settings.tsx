@@ -23,7 +23,8 @@ import { api } from '../lib/api';
 import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, Field, Modal, Segmented, Spinner, SwitchRow } from '../components/ui';
-import type { LogLevel, Mode, ServiceResponse, StorageEntry, TuicServerConfig } from '../types';
+import { ConfigDiffView } from '../components/ConfigDiffView';
+import type { ConfigDiff, LogLevel, Mode, ServiceResponse, StorageEntry, TuicServerConfig } from '../types';
 
 interface GeneralForm {
   mode: Mode;
@@ -151,6 +152,11 @@ export function SettingsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+  const [reloadDiff, setReloadDiff] = useState<ConfigDiff | null>(null);
+  const [reloadDiffLoading, setReloadDiffLoading] = useState(false);
+  const [reloadDiffError, setReloadDiffError] = useState('');
+  const [reloadError, setReloadError] = useState('');
   const [showFileReload, setShowFileReload] = useState(false);
   const [serviceInfo, setServiceInfo] = useState<ServiceResponse | null>(null);
   const [yamlValidating, setYamlValidating] = useState(false);
@@ -408,11 +414,40 @@ export function SettingsPage() {
 
   const forceQuery = forceReload ? '?force=true' : '';
 
-  const reloadCurrentSource = () => {
-    void doJob('reload-source', '当前配置源已重新加载', async () => {
+  const openReloadConfirm = async () => {
+    setReloadConfirmOpen(true);
+    setReloadDiff(null);
+    setReloadDiffError('');
+    setReloadError('');
+    const activeName = serviceInfo?.active;
+    if (!activeName) return;
+    setReloadDiffLoading(true);
+    try {
+      const diff = await api.post<ConfigDiff>('/configs/diff', { source: activeName });
+      setReloadDiff(diff);
+    } catch (err) {
+      setReloadDiffError((err as Error).message || '无法计算配置差异');
+    } finally {
+      setReloadDiffLoading(false);
+    }
+  };
+
+  const confirmReloadCurrentSource = async () => {
+    setBusy('reload-source');
+    setReloadError('');
+    try {
       await api.post('/configs/reset');
       await refreshConfig();
-    });
+      toast('当前配置源已重新加载', 'success');
+      setReloadConfirmOpen(false);
+      window.dispatchEvent(new Event('mihomo-backups-changed'));
+    } catch (err) {
+      const message = (err as Error).message || '重新加载当前配置源失败';
+      setReloadError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const reloadConfigFile = () => {
@@ -1534,7 +1569,7 @@ export function SettingsPage() {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={reloadCurrentSource}
+              onClick={() => void openReloadConfirm()}
               disabled={busy !== null}
             >
               {busy === 'reload-source' ? <Spinner /> : <RotateCcw size={15} />}
@@ -1748,6 +1783,63 @@ export function SettingsPage() {
         }
       >
         <p className="modal-text">确定要重启 mihomo 内核吗？所有活动连接都会断开，页面可能需要重新加载。</p>
+      </Modal>
+
+      <Modal
+        open={reloadConfirmOpen}
+        title="重新加载当前配置源"
+        onClose={() => {
+          if (busy !== 'reload-source') setReloadConfirmOpen(false);
+        }}
+        width={820}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy === 'reload-source'}
+              onClick={() => setReloadConfirmOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              onClick={() => void confirmReloadCurrentSource()}
+            >
+              {busy === 'reload-source' ? <Spinner size={14} /> : <RotateCcw size={14} />}
+              确认重新加载
+            </button>
+          </>
+        }
+      >
+        <div className="settings-form">
+          <div className="hint-line">
+            <AlertTriangle size={14} />
+            <span>
+              重新读取当前生效配置源（远程会重新拉取，本地会重新读取文件），并按本地 service.yaml 中的覆盖配置重新应用。应用失败会保留当前运行配置并显示错误原因；重新加载前会自动保存配置备份。
+            </span>
+          </div>
+          {reloadDiffLoading ? (
+            <div className="center-loading">
+              <Spinner size={20} /> 正在计算与当前运行配置的差异…
+            </div>
+          ) : reloadDiffError ? (
+            <div className="form-info">
+              <AlertTriangle size={14} /> 无法计算差异：{reloadDiffError}（仍可确认重新加载）
+            </div>
+          ) : reloadDiff ? (
+            <ConfigDiffView diff={reloadDiff} />
+          ) : (
+            <div className="muted">当前为 CLI 显式配置模式，无配置源差异信息，仍可确认重新加载。</div>
+          )}
+          {reloadError && (
+            <div className="form-error">
+              <AlertTriangle size={14} /> 重新加载失败（当前配置保持不变）：{reloadError}
+            </div>
+          )}
+        </div>
       </Modal>
 
       <Modal

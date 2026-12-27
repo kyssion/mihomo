@@ -3594,6 +3594,363 @@ input[type='checkbox'] {
   flex-shrink: 0;
 }
 
+.form-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.form-info svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+/* ---------- Config source content / diff / backups ---------- */
+
+.source-sub-usage {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.source-sub-usage .sub-usage-head {
+  margin-bottom: 6px;
+}
+
+.source-error-history {
+  font-size: 11px;
+  color: var(--text-3);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  padding: 6px 9px;
+}
+
+.source-error-history summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-2);
+}
+
+.source-error-history ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.source-error-history li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--red);
+  word-break: break-word;
+}
+
+.source-error-history li .mono {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.source-test-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.source-test-row .muted {
+  font-size: 11px;
+}
+
+.source-test-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.source-test-result.ok {
+  color: var(--green);
+  border-color: rgba(52, 211, 153, 0.32);
+  background: var(--green-soft);
+}
+
+.source-test-result.invalid {
+  color: var(--red);
+  border-color: rgba(251, 113, 133, 0.3);
+  background: var(--red-soft);
+}
+
+.source-test-result > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.source-test-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.source-content-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.source-content-meta .ellipsis {
+  max-width: 420px;
+}
+
+.source-content-textarea {
+  min-height: 340px;
+  max-height: 52vh;
+  resize: vertical;
+}
+
+.source-content-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hidden-file-input {
+  display: none;
+}
+
+.backup-entry .backup-entry-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.backup-entry .backup-entry-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.backup-restore-error {
+  margin-top: 4px;
+}
+
+.config-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.diff-candidate {
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.diff-empty {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 12px;
+}
+
+.diff-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diff-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.diff-row.diff-row-changed {
+  border-color: rgba(251, 191, 36, 0.35);
+  background: var(--surface-2);
+}
+
+.diff-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.diff-row-head strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.diff-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.diff-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.diff-field-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.diff-field-name {
+  color: var(--cyan);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  word-break: break-all;
+}
+
+.diff-value {
+  min-width: 0;
+  max-height: 70px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.diff-value-from {
+  background: var(--red-soft);
+  color: var(--text-2);
+}
+
+.diff-value-to {
+  background: var(--green-soft);
+  color: var(--text);
+}
+
+.diff-arrow {
+  color: var(--text-3);
+  font-size: 11px;
+  padding-top: 3px;
+}
+
+.diff-provider-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diff-provider-grid .diff-row {
+  background: var(--surface-3);
+  padding: 8px 9px;
+}
+
+.diff-samples {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diff-sample-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diff-sample-label {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.diff-item-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 130px;
+  overflow: auto;
+}
+
+.diff-item {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diff-item-add {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.diff-item-remove {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.diff-item-change {
+  background: var(--amber-soft, rgba(251, 191, 36, 0.14));
+  color: var(--amber);
+}
+
 .auth-foot {
   text-align: center;
   font-size: 11px;
@@ -3729,6 +4086,7 @@ input[type='checkbox'] {
   .form-grid-compact,
   .advanced-grid,
   .sniffer-protocol-row,
+  .diff-field-row,
   .switch-grid {
     grid-template-columns: 1fr;
   }

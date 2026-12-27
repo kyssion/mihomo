@@ -35,16 +35,27 @@ type Options struct {
 	Applier       Applier
 }
 
+// SourceErrorEntry records a recent config source refresh/apply failure.
+type SourceErrorEntry struct {
+	Time  time.Time `json:"time"`
+	Error string    `json:"error"`
+}
+
 // SourceStatus combines a config source definition with runtime/cache status.
 type SourceStatus struct {
 	config.ConfigSource
-	Active               bool       `json:"active"`
-	UpdatedAt            *time.Time `json:"updatedAt,omitempty"`
-	CheckedAt            *time.Time `json:"checkedAt,omitempty"`
-	FromCache            bool       `json:"fromCache"`
-	LastError            string     `json:"lastError,omitempty"`
-	Size                 int        `json:"size,omitempty"`
-	SubscriptionUserInfo string     `json:"subscription-user-info,omitempty"`
+	Active               bool               `json:"active"`
+	UpdatedAt            *time.Time         `json:"updatedAt,omitempty"`
+	CheckedAt            *time.Time         `json:"checkedAt,omitempty"`
+	FromCache            bool               `json:"fromCache"`
+	LastError            string             `json:"lastError,omitempty"`
+	LastErrorAt          *time.Time         `json:"lastErrorAt,omitempty"`
+	LastSuccessAt        *time.Time         `json:"lastSuccessAt,omitempty"`
+	ErrorHistory         []SourceErrorEntry `json:"errorHistory,omitempty"`
+	NextRefreshAt        *time.Time         `json:"nextRefreshAt,omitempty"`
+	Size                 int                `json:"size,omitempty"`
+	SHA256               string             `json:"sha256,omitempty"`
+	SubscriptionUserInfo string             `json:"subscription-user-info,omitempty"`
 }
 
 // Manager owns local service configuration and config source resolution.
@@ -60,9 +71,12 @@ type Manager struct {
 	explicitPath     string
 	applier          Applier
 	lastErrors       map[string]string
+	errorHistory     map[string][]SourceErrorEntry
+	lastSuccess      map[string]time.Time
 	lastFromCache    map[string]bool
 	currentSource    string
 	refreshCancel    context.CancelFunc
+	nextRefreshAt    time.Time
 	refreshWG        sync.WaitGroup
 	applyMu          sync.Mutex
 	lastBytes        []byte
@@ -112,6 +126,8 @@ func New(opts Options) (*Manager, error) {
 		explicitPath:     opts.ExplicitPath,
 		applier:          opts.Applier,
 		lastErrors:       map[string]string{},
+		errorHistory:     map[string][]SourceErrorEntry{},
+		lastSuccess:      map[string]time.Time{},
 		lastFromCache:    map[string]bool{},
 	}
 
@@ -704,6 +720,7 @@ func (m *Manager) RefreshSource(ctx context.Context, name string) error {
 
 // ActivateSource switches the active config source and applies it.
 func (m *Manager) ActivateSource(ctx context.Context, name string) error {
+	m.backupBeforeActivate(name)
 	m.applyMu.Lock()
 	err := m.activateSource(ctx, name)
 	m.applyMu.Unlock()
@@ -757,6 +774,7 @@ func (m *Manager) activateSource(ctx context.Context, name string) error {
 		return errors.New("config applier is not configured")
 	}
 	if err := applier(data, svc); err != nil {
+		m.setError(name, err.Error())
 		return err
 	}
 	m.rememberResolved(data, svc)
@@ -788,6 +806,7 @@ func (m *Manager) activateSource(ctx context.Context, name string) error {
 
 // UpdateSource creates or replaces a config source definition.
 func (m *Manager) UpdateSource(src config.ConfigSource) error {
+	m.backupServiceFile("before-source-update", src.Name)
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -885,10 +904,20 @@ func (m *Manager) SourcesStatus() []SourceStatus {
 	for k, v := range m.lastErrors {
 		lastErrors[k] = v
 	}
+	errorHistory := make(map[string][]SourceErrorEntry, len(m.errorHistory))
+	for k, v := range m.errorHistory {
+		errorHistory[k] = append([]SourceErrorEntry(nil), v...)
+	}
+	lastSuccess := make(map[string]time.Time, len(m.lastSuccess))
+	for k, v := range m.lastSuccess {
+		lastSuccess[k] = v
+	}
 	lastFromCache := make(map[string]bool, len(m.lastFromCache))
 	for k, v := range m.lastFromCache {
 		lastFromCache[k] = v
 	}
+	nextRefreshAt := m.nextRefreshAt
+	explicit := m.explicit
 	svc := m.service
 	m.mu.RUnlock()
 	if svc == nil {
@@ -902,13 +931,33 @@ func (m *Manager) SourcesStatus() []SourceStatus {
 			FromCache:    lastFromCache[src.Name],
 			LastError:    lastErrors[src.Name],
 		}
+		if history := errorHistory[src.Name]; len(history) > 0 {
+			status.ErrorHistory = history
+			last := history[len(history)-1]
+			lastTime := last.Time
+			status.LastErrorAt = &lastTime
+		}
+		if successAt, ok := lastSuccess[src.Name]; ok {
+			t := successAt
+			status.LastSuccessAt = &t
+		}
 		if meta, ok := configsource.ReadRemoteMeta(m.homeDir, src.Name); ok {
 			updated := meta.UpdatedAt
 			checked := meta.CheckedAt
 			status.UpdatedAt = &updated
 			status.CheckedAt = &checked
 			status.Size = meta.Size
+			status.SHA256 = meta.SHA256
 			status.SubscriptionUserInfo = meta.SubscriptionUserInfo
+			if status.LastSuccessAt == nil && !checked.IsZero() {
+				t := checked
+				status.LastSuccessAt = &t
+			}
+		}
+		if src.Type == config.ConfigSourceRemote && src.Name == active && !explicit &&
+			src.SourceRefreshInterval() > 0 && !nextRefreshAt.IsZero() {
+			t := nextRefreshAt
+			status.NextRefreshAt = &t
 		}
 		statuses = append(statuses, status)
 	}
@@ -949,6 +998,7 @@ func (m *Manager) RestartRefresh() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	m.refreshCancel = cancel
+	m.nextRefreshAt = time.Now().Add(interval)
 	m.mu.Unlock()
 	m.refreshWG.Add(1)
 	go func() {
@@ -960,6 +1010,11 @@ func (m *Manager) RestartRefresh() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				m.mu.Lock()
+				if ctx.Err() == nil {
+					m.nextRefreshAt = time.Now().Add(interval)
+				}
+				m.mu.Unlock()
 				if err := m.RefreshSource(ctx, name); err != nil {
 					log.Warnln("[ConfigSource] auto refresh %q failed: %s", name, err.Error())
 				}
@@ -972,6 +1027,7 @@ func (m *Manager) stopRefresh() {
 	m.mu.Lock()
 	cancel := m.refreshCancel
 	m.refreshCancel = nil
+	m.nextRefreshAt = time.Time{}
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -993,6 +1049,12 @@ func (m *Manager) setCurrentSource(name string) {
 func (m *Manager) setError(name, err string) {
 	m.mu.Lock()
 	m.lastErrors[name] = err
+	entry := SourceErrorEntry{Time: time.Now(), Error: err}
+	history := append(m.errorHistory[name], entry)
+	if len(history) > 10 {
+		history = history[len(history)-10:]
+	}
+	m.errorHistory[name] = history
 	m.mu.Unlock()
 }
 
@@ -1000,6 +1062,7 @@ func (m *Manager) clearError(name string) {
 	m.mu.Lock()
 	delete(m.lastErrors, name)
 	m.lastFromCache[name] = false
+	m.lastSuccess[name] = time.Now()
 	m.mu.Unlock()
 }
 

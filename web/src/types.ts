@@ -316,14 +316,119 @@ export interface ConfigSource {
   header?: Record<string, string>;
 }
 
+export interface SourceErrorEntry {
+  time: string;
+  error: string;
+}
+
 export interface SourceStatus extends ConfigSource {
   active: boolean;
   updatedAt?: string;
   checkedAt?: string;
   fromCache?: boolean;
   lastError?: string;
+  lastErrorAt?: string;
+  lastSuccessAt?: string;
+  errorHistory?: SourceErrorEntry[] | null;
+  nextRefreshAt?: string;
   size?: number;
+  sha256?: string;
   'subscription-user-info'?: string;
+}
+
+export interface SourceContentResponse {
+  name: string;
+  type: string;
+  readonly: boolean;
+  snapshot?: boolean;
+  path?: string;
+  content: string;
+  size: number;
+  sha256: string;
+  updatedAt?: string;
+  checkedAt?: string;
+  'subscription-user-info'?: string;
+}
+
+export interface SourceTestResponse {
+  status: string;
+  type: string;
+  size: number;
+  sha256: string;
+  updatedAt?: string;
+  'subscription-user-info'?: string;
+}
+
+export interface DiffFieldChange {
+  field: string;
+  from: unknown;
+  to: unknown;
+}
+
+export interface DiffSection {
+  changed: boolean;
+  fields: DiffFieldChange[] | null;
+}
+
+export interface NamedListDiff {
+  fromCount: number;
+  toCount: number;
+  addedCount: number;
+  removedCount: number;
+  changedCount: number;
+  added?: string[] | null;
+  removed?: string[] | null;
+  changed?: string[] | null;
+  reordered?: boolean;
+}
+
+export interface ProviderDiff {
+  proxyProviders: NamedListDiff;
+  ruleProviders: NamedListDiff;
+}
+
+export interface DiffMode {
+  from: string;
+  to: string;
+  changed: boolean;
+}
+
+export interface DiffCandidate {
+  kind: string;
+  name?: string;
+  type?: string;
+  path?: string;
+  fromCache?: boolean;
+  updatedAt?: string;
+  sha256?: string;
+}
+
+export interface ConfigDiff {
+  changed: boolean;
+  mode: DiffMode;
+  ports: DiffSection;
+  tun: DiffSection;
+  dns: DiffSection;
+  proxies: NamedListDiff;
+  proxyGroups: NamedListDiff;
+  rules: NamedListDiff;
+  providers: ProviderDiff;
+  candidate?: DiffCandidate;
+}
+
+export interface BackupMeta {
+  id: string;
+  kind: string;
+  filename: string;
+  source?: string;
+  reason?: string;
+  createdAt: string;
+  size: number;
+  sha256: string;
+}
+
+export interface BackupRecord extends BackupMeta {
+  content: string;
 }
 
 export interface DnsFallbackFilterConfig {

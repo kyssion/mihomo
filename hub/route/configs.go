@@ -27,6 +27,7 @@ func configRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getConfigs)
 	r.Get("/proxy", getProxyControl)
+	r.Post("/diff", diffConfigs)
 	if !embedMode { // disallow update/patch configs in embed mode
 		r.Put("/", updateConfigs)
 		r.Post("/geo", updateGeoDatabases)
@@ -162,6 +163,7 @@ func resetConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
+	m.BackupBeforeReload()
 	if err := m.ApplyActive(ctx); err != nil {
 		render.Status(r, http.StatusBadGateway)
 		render.JSON(w, r, newError(err.Error()))
@@ -582,6 +584,28 @@ func parseConfigRequest(req *configUpdateRequest) (*config.Config, error) {
 		return nil, fmt.Errorf("configuration file %s is empty", path)
 	}
 	return parseConfigWithService(data)
+}
+
+func diffConfigs(w http.ResponseWriter, r *http.Request) {
+	m := configmanager.Current()
+	if m == nil {
+		render.Status(r, http.StatusServiceUnavailable)
+		render.JSON(w, r, newError("config manager is not initialized"))
+		return
+	}
+	var req configmanager.DiffRequest
+	if err := render.DecodeJSON(r.Body, &req); err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	diff, err := m.DiffConfig(r.Context(), req)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	render.JSON(w, r, diff)
 }
 
 func validateConfigs(w http.ResponseWriter, r *http.Request) {

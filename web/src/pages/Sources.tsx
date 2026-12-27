@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   Clock,
   CloudDownload,
+  Copy,
   Database,
+  FileCode2,
   FileText,
   HardDrive,
   Link2,
@@ -24,7 +26,17 @@ import { usePoll } from '../lib/hooks';
 import { classNames, formatBytes, formatDateTime, formatRelative, hasRealTime, maskURL, splitLines } from '../lib/format';
 import { useApp } from '../context/AppContext';
 import { Badge, Card, EmptyState, Field, Modal, Spinner } from '../components/ui';
-import type { ConfigSource, ServiceConfigInfo, ServiceResponse, SourceStatus } from '../types';
+import { BackupsPanel } from '../components/BackupsPanel';
+import { ConfigDiffView } from '../components/ConfigDiffView';
+import type {
+  ConfigDiff,
+  ConfigSource,
+  ServiceConfigInfo,
+  ServiceResponse,
+  SourceContentResponse,
+  SourceStatus,
+  SourceTestResponse,
+} from '../types';
 
 interface SourceForm {
   name: string;
@@ -105,6 +117,29 @@ function parseHeaders(text: string): Record<string, string> {
   return headers;
 }
 
+function parseSubscriptionUserInfo(raw: string | undefined) {
+  if (!raw) return null;
+  const values: Record<string, number> = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim().toLowerCase();
+    const value = Number(part.slice(idx + 1).trim());
+    if (Number.isFinite(value)) values[key] = value;
+  }
+  const upload = values.upload ?? 0;
+  const download = values.download ?? 0;
+  const total = values.total ?? 0;
+  const expire = values.expire ?? 0;
+  if (!upload && !download && !total && !expire) return null;
+  return { upload, download, total, expire };
+}
+
+function shortHash(hash: string | undefined): string {
+  if (!hash) return '—';
+  return hash.length > 12 ? `${hash.slice(0, 12)}…` : hash;
+}
+
 function serviceFormFrom(service: ServiceConfigInfo): ServiceForm {
   return {
     externalController: service['external-controller'] ?? '',
@@ -144,6 +179,36 @@ export function SourcesPage() {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
+
+  const [testLoading, setTestLoading] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    size?: number;
+    sha256?: string;
+    subscriptionUserInfo?: string;
+  } | null>(null);
+
+  const [contentModalOpen, setContentModalOpen] = useState(false);
+  const [contentName, setContentName] = useState('');
+  const [contentType, setContentType] = useState<'local' | 'remote'>('local');
+  const [contentIsActive, setContentIsActive] = useState(false);
+  const [contentData, setContentData] = useState<SourceContentResponse | null>(null);
+  const [contentText, setContentText] = useState('');
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState('');
+  const [contentValidation, setContentValidation] = useState<{ ok: boolean; message: string } | null>(null);
+  const [contentApply, setContentApply] = useState(true);
+  const [contentDirty, setContentDirty] = useState(false);
+
+  const [activateTarget, setActivateTarget] = useState<string | null>(null);
+  const [activateDiff, setActivateDiff] = useState<ConfigDiff | null>(null);
+  const [activateDiffLoading, setActivateDiffLoading] = useState(false);
+  const [activateDiffError, setActivateDiffError] = useState('');
+  const [activateError, setActivateError] = useState('');
+
+  const [refreshConfirmTarget, setRefreshConfirmTarget] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState('');
   const [serviceForm, setServiceForm] = useState<ServiceForm>({
     externalController: '',
     externalControllerTLS: '',
@@ -168,33 +233,47 @@ export function SourcesPage() {
   const openAddSource = () => {
     setEditingName(null);
     setForm(emptyForm());
+    setTestResult(null);
     setSourceModalOpen(true);
   };
 
   const openEditSource = (src: SourceStatus) => {
     setEditingName(src.name);
     setForm(formFromSource(src));
+    setTestResult(null);
     setSourceModalOpen(true);
   };
 
-  const submitSource = async (event: FormEvent) => {
-    event.preventDefault();
-    const name = form.name.trim();
+  const openCopySource = (src: SourceStatus) => {
+    const existing = new Set(sources.map((item) => item.name));
+    let candidate = `${src.name}-copy`;
+    let suffix = 2;
+    while (existing.has(candidate)) {
+      candidate = `${src.name}-copy-${suffix++}`;
+    }
+    setEditingName(null);
+    setForm({ ...formFromSource(src), name: candidate, activate: false });
+    setTestResult(null);
+    setSourceModalOpen(true);
+  };
+
+  const buildSourcePayload = (nameOverride?: string): ConfigSource | null => {
+    const name = (nameOverride ?? form.name).trim();
     if (!name) {
       toast('请输入配置源名称', 'error');
-      return;
+      return null;
     }
     const source: ConfigSource = { name, type: form.type };
     if (form.type === 'local') {
       if (!form.path.trim()) {
         toast('请输入本地配置路径', 'error');
-        return;
+        return null;
       }
       source.path = form.path.trim();
     } else {
       if (!form.url.trim()) {
         toast('请输入远程订阅 URL', 'error');
-        return;
+        return null;
       }
       source.url = form.url.trim();
       const interval = Number.parseInt(form.interval, 10);
@@ -207,13 +286,33 @@ export function SourcesPage() {
       const headers = parseHeaders(form.headers);
       if (Object.keys(headers).length > 0) source.header = headers;
     }
+    return source;
+  };
+
+  const submitSource = async (event: FormEvent) => {
+    event.preventDefault();
+    const name = form.name.trim();
+    if (!name) {
+      toast('请输入配置源名称', 'error');
+      return;
+    }
+    const source = buildSourcePayload(name);
+    if (!source) return;
     setBusy('save-source');
     try {
+      let targetName = name;
+      if (editingName && name !== editingName) {
+        await api.post(`/config-sources/${encodeURIComponent(editingName)}/rename`, { 'new-name': name });
+        setEditingName(name);
+        targetName = name;
+      }
       const query = form.activate ? '?activate=true' : '';
-      await api.put(`/config-sources/${encodeURIComponent(name)}${query}`, source);
-      toast(form.activate ? `配置源 ${name} 已保存并启用` : `配置源 ${name} 已保存`, 'success');
+      await api.put(`/config-sources/${encodeURIComponent(targetName)}${query}`, source);
+      toast(form.activate ? `配置源 ${targetName} 已保存并启用` : `配置源 ${targetName} 已保存`, 'success');
       setSourceModalOpen(false);
+      setTestResult(null);
       poll.refresh();
+      window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
       toast((err as Error).message || '保存配置源失败', 'error');
     } finally {
@@ -221,27 +320,156 @@ export function SourcesPage() {
     }
   };
 
-  const activateSource = async (name: string) => {
+  const testSourceConnection = async () => {
+    const source = buildSourcePayload(form.name.trim() || 'test');
+    if (!source) return;
+    setTestLoading(true);
+    setTestResult(null);
+    try {
+      const res = await api.post<SourceTestResponse>('/config-sources/test', source);
+      setTestResult({
+        ok: true,
+        message: `读取成功且 YAML 校验通过（${formatBytes(res.size)}）`,
+        size: res.size,
+        sha256: res.sha256,
+        subscriptionUserInfo: res['subscription-user-info'],
+      });
+      toast('测试连接与 YAML 校验通过', 'success');
+    } catch (err) {
+      const message = (err as Error).message || '测试连接失败';
+      setTestResult({ ok: false, message });
+      toast(message, 'error');
+    } finally {
+      setTestLoading(false);
+    }
+  };
+
+  const openActivateSource = async (name: string) => {
+    setActivateTarget(name);
+    setActivateDiff(null);
+    setActivateDiffError('');
+    setActivateError('');
+    setActivateDiffLoading(true);
+    try {
+      const diff = await api.post<ConfigDiff>('/configs/diff', { source: name });
+      setActivateDiff(diff);
+    } catch (err) {
+      setActivateDiffError((err as Error).message || '无法计算配置差异');
+    } finally {
+      setActivateDiffLoading(false);
+    }
+  };
+
+  const confirmActivateSource = async () => {
+    if (!activateTarget) return;
+    const name = activateTarget;
     setBusy(`activate:${name}`);
+    setActivateError('');
     try {
       await api.post(`/config-sources/${encodeURIComponent(name)}/activate`);
       toast(`已切换到配置源 ${name}`, 'success');
+      setActivateTarget(null);
       poll.refresh();
+      window.dispatchEvent(new Event('mihomo-backups-changed'));
     } catch (err) {
-      toast((err as Error).message || '切换配置源失败', 'error');
+      const message = (err as Error).message || '切换配置源失败';
+      setActivateError(message);
+      toast(message, 'error');
     } finally {
       setBusy(null);
     }
   };
 
-  const refreshSource = async (name: string) => {
+  const refreshSource = async (name: string, fromModal = false) => {
     setBusy(`refresh:${name}`);
+    if (fromModal) setRefreshError('');
     try {
       await api.post(`/config-sources/${encodeURIComponent(name)}/refresh`);
       toast(`配置源 ${name} 已刷新`, 'success');
+      if (fromModal) setRefreshConfirmTarget(null);
       poll.refresh();
+      window.dispatchEvent(new Event('mihomo-backups-changed'));
+      return true;
     } catch (err) {
-      toast((err as Error).message || '刷新配置源失败', 'error');
+      const message = (err as Error).message || '刷新配置源失败';
+      if (fromModal) setRefreshError(message);
+      toast(message, 'error');
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openSourceContent = async (src: SourceStatus) => {
+    setContentName(src.name);
+    setContentType(src.type === 'local' ? 'local' : 'remote');
+    setContentIsActive(!!src.active);
+    setContentModalOpen(true);
+    setContentLoading(true);
+    setContentError('');
+    setContentData(null);
+    setContentText('');
+    setContentValidation(null);
+    setContentApply(!!src.active);
+    setContentDirty(false);
+    try {
+      const res = await api.get<SourceContentResponse>(`/config-sources/${encodeURIComponent(src.name)}/content`);
+      setContentData(res);
+      setContentText(res.content ?? '');
+    } catch (err) {
+      setContentError((err as Error).message || '读取配置内容失败');
+    } finally {
+      setContentLoading(false);
+    }
+  };
+
+  const validateSourceContent = async () => {
+    if (!contentText.trim()) {
+      setContentValidation({ ok: false, message: '配置内容不能为空' });
+      return;
+    }
+    setBusy('validate-content');
+    setContentValidation(null);
+    try {
+      await api.post('/configs/validate', { payload: contentText });
+      setContentValidation({ ok: true, message: 'YAML 校验通过，可以保存到本地配置源' });
+      toast('YAML 校验通过', 'success');
+    } catch (err) {
+      const message = (err as Error).message || 'YAML 校验失败';
+      setContentValidation({ ok: false, message });
+      toast(message, 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveSourceContent = async () => {
+    if (!contentName) return;
+    if (!contentText.trim()) {
+      setContentError('配置内容不能为空');
+      return;
+    }
+    setBusy('save-content');
+    setContentError('');
+    try {
+      const res = await api.put<{ status: string; applied: boolean; source: SourceContentResponse }>(
+        `/config-sources/${encodeURIComponent(contentName)}/content`,
+        { content: contentText, apply: contentApply && contentIsActive },
+      );
+      toast(
+        res?.applied
+          ? '本地配置源已保存并重新加载生效（编辑前已自动备份）'
+          : '本地配置源已保存（编辑前已自动备份）',
+        'success',
+      );
+      setContentModalOpen(false);
+      setContentValidation(null);
+      poll.refresh();
+      window.dispatchEvent(new Event('mihomo-backups-changed'));
+    } catch (err) {
+      const message = (err as Error).message || '保存配置源内容失败';
+      setContentError(message);
+      toast(message, 'error');
     } finally {
       setBusy(null);
     }
@@ -446,6 +674,10 @@ export function SourcesPage() {
             {sources.map((src) => {
               const isRemote = src.type === 'remote';
               const isBusy = busy === `activate:${src.name}` || busy === `refresh:${src.name}` || busy === `delete:${src.name}`;
+              const sub = parseSubscriptionUserInfo(src['subscription-user-info']);
+              const subPercent =
+                sub && sub.total > 0 ? Math.min(100, Math.round(((sub.upload + sub.download) / sub.total) * 100)) : null;
+              const history = src.errorHistory ?? [];
               return (
                 <div key={src.name} className={classNames('source-card', src.active && 'source-active')}>
                   <div className="source-head">
@@ -478,12 +710,20 @@ export function SourcesPage() {
                       </div>
                     </div>
                     <div className="source-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={busy !== null}
+                        onClick={() => void openSourceContent(src)}
+                      >
+                        <FileCode2 size={14} /> 内容
+                      </button>
                       {!src.active && (
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
                           disabled={busy !== null}
-                          onClick={() => void activateSource(src.name)}
+                          onClick={() => void openActivateSource(src.name)}
                         >
                           {busy === `activate:${src.name}` ? <Spinner size={14} /> : <Play size={14} />}
                           启用
@@ -493,10 +733,25 @@ export function SourcesPage() {
                         type="button"
                         className="btn btn-secondary btn-sm"
                         disabled={busy !== null}
-                        onClick={() => void refreshSource(src.name)}
+                        onClick={() => {
+                          if (src.active) {
+                            setRefreshError('');
+                            setRefreshConfirmTarget(src.name);
+                          } else {
+                            void refreshSource(src.name);
+                          }
+                        }}
                       >
                         {busy === `refresh:${src.name}` ? <Spinner size={14} /> : <RefreshCw size={14} />}
                         刷新
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={busy !== null}
+                        onClick={() => openCopySource(src)}
+                      >
+                        <Copy size={14} /> 复制
                       </button>
                       <button
                         type="button"
@@ -523,6 +778,11 @@ export function SourcesPage() {
                         <span>
                           <Clock size={12} /> 自动刷新：{src.interval && src.interval > 0 ? `${src.interval} 秒` : '关闭'}
                         </span>
+                        {src.nextRefreshAt && hasRealTime(src.nextRefreshAt) && (
+                          <span title={formatDateTime(src.nextRefreshAt)}>
+                            <Clock size={12} /> 下次刷新：{formatDateTime(src.nextRefreshAt)}
+                          </span>
+                        )}
                         {src.timeout ? <span>超时：{src.timeout} 秒</span> : null}
                         {src.proxy ? <span>拉取代理：{src.proxy}</span> : null}
                         {src['size-limit'] ? <span>大小限制：{formatBytes(src['size-limit'], 0)}</span> : null}
@@ -533,13 +793,59 @@ export function SourcesPage() {
                         <Clock size={12} /> 更新于 {formatRelative(src.updatedAt)}
                       </span>
                     )}
+                    {src.lastSuccessAt && hasRealTime(src.lastSuccessAt) && (
+                      <span title={formatDateTime(src.lastSuccessAt)}>上次成功：{formatRelative(src.lastSuccessAt)}</span>
+                    )}
                     {src.size ? <span className="mono">{formatBytes(src.size)}</span> : null}
-                    {src['subscription-user-info'] && <span className="mono ellipsis">{src['subscription-user-info']}</span>}
+                    {src.sha256 && (
+                      <span className="mono" title={src.sha256}>
+                        SHA {shortHash(src.sha256)}
+                      </span>
+                    )}
+                    {!sub && src['subscription-user-info'] && (
+                      <span className="mono ellipsis">{src['subscription-user-info']}</span>
+                    )}
                   </div>
+                  {sub && (
+                    <div className="source-sub-usage">
+                      <div className="sub-usage-head">
+                        <span>订阅流量</span>
+                        <span>
+                          {formatBytes(sub.upload + sub.download)} / {sub.total > 0 ? formatBytes(sub.total) : '不限'}
+                        </span>
+                      </div>
+                      <div className="progress">
+                        <div className="progress-bar" style={{ width: `${subPercent ?? 0}%` }} />
+                      </div>
+                      <div className="sub-usage-foot">
+                        <span>
+                          ↑ {formatBytes(sub.upload)} · ↓ {formatBytes(sub.download)}
+                        </span>
+                        {sub.expire > 0 && (
+                          <span>到期：{formatDateTime(new Date(sub.expire * 1000).toISOString())}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {src.lastError && (
                     <div className="source-error">
                       <AlertTriangle size={13} /> {src.lastError}
                     </div>
+                  )}
+                  {history.length > 0 && (
+                    <details className="source-error-history">
+                      <summary>最近错误记录（{history.length}）</summary>
+                      <ul>
+                        {[...history]
+                          .reverse()
+                          .map((entry, index) => (
+                            <li key={`${entry.time}-${index}`}>
+                              <span className="mono">{formatDateTime(entry.time)}</span>
+                              <span>{entry.error}</span>
+                            </li>
+                          ))}
+                      </ul>
+                    </details>
                   )}
                 </div>
               );
@@ -548,11 +854,18 @@ export function SourcesPage() {
         )}
       </Card>
 
+      <BackupsPanel />
+
       <Modal
         open={sourceModalOpen}
         title={editingName ? `编辑配置源：${editingName}` : '添加配置源'}
-        onClose={() => setSourceModalOpen(false)}
-        width={640}
+        onClose={() => {
+          if (busy !== 'save-source') {
+            setSourceModalOpen(false);
+            setTestResult(null);
+          }
+        }}
+        width={680}
         footer={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => setSourceModalOpen(false)}>
@@ -567,12 +880,17 @@ export function SourcesPage() {
       >
         <form id="source-form" className="settings-form" onSubmit={submitSource}>
           <div className="form-grid">
-            <Field label="名称" hint="用于标识配置源，创建后不建议修改">
+            <Field
+              label="名称"
+              hint={editingName ? '修改名称会重命名配置源并同步迁移缓存快照' : '用于标识配置源，支持随时重命名'}
+            >
               <input
                 className="input"
                 value={form.name}
-                disabled={editingName !== null}
-                onChange={(event) => setForm({ ...form, name: event.target.value })}
+                onChange={(event) => {
+                  setForm({ ...form, name: event.target.value });
+                  setTestResult(null);
+                }}
                 placeholder="例如 airport-sub"
               />
             </Field>
@@ -662,11 +980,284 @@ export function SourcesPage() {
             />
             <span>保存后立即启用此配置源</span>
           </label>
+          <div className="source-test-row">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={testLoading || busy !== null}
+              onClick={() => void testSourceConnection()}
+            >
+              {testLoading ? <Spinner size={14} /> : <ShieldCheck size={14} />}
+              测试连接并校验 YAML
+            </button>
+            <span className="muted">仅读取测试并解析校验，不保存配置源或远程缓存</span>
+          </div>
+          {testResult && (
+            <div className={classNames('source-test-result', testResult.ok ? 'ok' : 'invalid')}>
+              {testResult.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+              <div>
+                <strong>{testResult.ok ? '测试通过' : '测试失败'}</strong>
+                <div>{testResult.message}</div>
+                {testResult.ok && (
+                  <div className="source-test-meta mono">
+                    {testResult.size !== undefined && <span>{formatBytes(testResult.size)}</span>}
+                    {testResult.sha256 && <span title={testResult.sha256}>SHA {shortHash(testResult.sha256)}</span>}
+                    {testResult.subscriptionUserInfo && <span>{testResult.subscriptionUserInfo}</span>}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           <div className="hint-line">
             <Server size={14} />
-            <span>配置源只控制 Clash 数据面；服务控制面与前端地址不会被远程 YAML 覆盖。</span>
+            <span>
+              配置源只控制 Clash 数据面；服务控制面与前端地址不会被远程 YAML 覆盖。切换或重载配置源前会自动备份当前配置并展示差异确认。
+            </span>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={contentModalOpen}
+        title={
+          contentType === 'local'
+            ? `配置源内容：${contentName}`
+            : `远程快照预览（只读）：${contentName}`
+        }
+        onClose={() => {
+          if (busy !== 'save-content') setContentModalOpen(false);
+        }}
+        width={920}
+        footer={
+          contentType === 'remote' ? (
+            <button type="button" className="btn btn-secondary" onClick={() => setContentModalOpen(false)}>
+              关闭
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy === 'save-content'}
+                onClick={() => setContentModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy !== null || contentLoading || !contentText.trim()}
+                onClick={() => void validateSourceContent()}
+              >
+                {busy === 'validate-content' ? <Spinner size={14} /> : <CheckCircle2 size={14} />}
+                校验 YAML
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy !== null || contentLoading || !contentText.trim()}
+                onClick={() => void saveSourceContent()}
+              >
+                {busy === 'save-content' ? <Spinner size={14} /> : <Save size={14} />}
+                保存本地内容
+              </button>
+            </>
+          )
+        }
+      >
+        <div className="settings-form source-content-modal">
+          {contentType === 'remote' ? (
+            <div className="hint-line">
+              <AlertTriangle size={14} />
+              <span>
+                远程配置源内容只读显示本地缓存快照（不会发起远端请求）。如需更新快照请在配置源卡片点击「刷新」；切换配置源前会自动备份当前配置。
+              </span>
+            </div>
+          ) : (
+            <div className="hint-line">
+              <AlertTriangle size={14} />
+              <span>
+                保存前会校验完整 YAML 与本地 service.yaml 覆盖配置；保存采用原子写入，并自动把编辑前内容保存到「配置备份与回滚」。{contentIsActive && ' 当前配置源正在生效，可勾选保存后立即重载。'}
+              </span>
+            </div>
+          )}
+          {contentLoading ? (
+            <div className="center-loading">
+              <Spinner size={20} /> 正在读取配置内容…
+            </div>
+          ) : contentError && !contentData ? (
+            <div className="form-error">
+              <AlertTriangle size={14} /> {contentError}
+            </div>
+          ) : (
+            <>
+              <div className="source-content-meta">
+                <Badge tone={contentType === 'local' ? 'info' : 'accent'}>
+                  {contentType === 'local' ? '本地文件（可编辑）' : '远程缓存快照（只读）'}
+                </Badge>
+                {contentData?.path && (
+                  <span className="mono ellipsis" title={contentData.path}>
+                    {contentData.path}
+                  </span>
+                )}
+                {contentData?.size !== undefined && <span>{formatBytes(contentData.size)}</span>}
+                {contentData?.sha256 && (
+                  <span className="mono" title={contentData.sha256}>
+                    SHA {shortHash(contentData.sha256)}
+                  </span>
+                )}
+                {contentData?.updatedAt && hasRealTime(contentData.updatedAt) && (
+                  <span>更新于：{formatDateTime(contentData.updatedAt)}</span>
+                )}
+              </div>
+              <textarea
+                className={classNames('textarea code-textarea source-content-textarea', contentError && 'input-error')}
+                rows={22}
+                value={contentText}
+                readOnly={contentType === 'remote'}
+                spellCheck={false}
+                onChange={(event) => {
+                  if (contentType === 'remote') return;
+                  setContentText(event.target.value);
+                  setContentDirty(true);
+                  setContentValidation(null);
+                  setContentError('');
+                }}
+              />
+              {contentType === 'local' && contentValidation && (
+                <div className={classNames('yaml-validation', contentValidation.ok ? 'ok' : 'invalid')}>
+                  {contentValidation.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+                  {contentValidation.message}
+                </div>
+              )}
+              {contentError && contentData && (
+                <div className="form-error">
+                  <AlertTriangle size={14} /> {contentError}
+                </div>
+              )}
+              {contentType === 'local' && (
+                <div className="source-content-foot">
+                  {contentIsActive ? (
+                    <label className="check-row check-row-inline">
+                      <input
+                        type="checkbox"
+                        checked={contentApply}
+                        onChange={(event) => setContentApply(event.target.checked)}
+                      />
+                      <span>保存后立即重载当前配置源使其生效</span>
+                    </label>
+                  ) : (
+                    <span className="muted">当前不是生效配置源，保存只更新本地文件与状态，不会切换当前配置源。</span>
+                  )}
+                  {contentDirty && <Badge tone="warning">内容已修改但尚未保存</Badge>}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={activateTarget !== null}
+        title={`切换配置源：${activateTarget ?? ''}`}
+        onClose={() => {
+          if (busy !== `activate:${activateTarget}`) setActivateTarget(null);
+        }}
+        width={820}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy === `activate:${activateTarget}`}
+              onClick={() => setActivateTarget(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              onClick={() => void confirmActivateSource()}
+            >
+              {busy === `activate:${activateTarget}` ? <Spinner size={14} /> : <Play size={14} />}
+              确认切换并应用
+            </button>
+          </>
+        }
+      >
+        <div className="settings-form">
+          <div className="hint-line">
+            <AlertTriangle size={14} />
+            <span>
+              切换前会自动快照当前 service.yaml 与生效中的本地配置源。若新配置解析或应用失败，当前运行配置和生效配置源保持不变。
+            </span>
+          </div>
+          {activateDiffLoading ? (
+            <div className="center-loading">
+              <Spinner size={20} /> 正在计算与当前运行配置的差异…
+            </div>
+          ) : activateDiffError ? (
+            <div className="form-error">
+              <AlertTriangle size={14} /> 无法计算差异：{activateDiffError}
+            </div>
+          ) : activateDiff ? (
+            <ConfigDiffView diff={activateDiff} />
+          ) : (
+            <div className="muted">暂无差异信息，可直接确认切换。</div>
+          )}
+          {activateError && (
+            <div className="form-error">
+              <AlertTriangle size={14} /> 切换失败（当前配置保持不变）：{activateError}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={refreshConfirmTarget !== null}
+        title="重新加载当前配置源"
+        onClose={() => {
+          if (busy !== `refresh:${refreshConfirmTarget}`) setRefreshConfirmTarget(null);
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy === `refresh:${refreshConfirmTarget}`}
+              onClick={() => setRefreshConfirmTarget(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              onClick={() => {
+                if (refreshConfirmTarget) void refreshSource(refreshConfirmTarget, true);
+              }}
+            >
+              {busy === `refresh:${refreshConfirmTarget}` ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              确认重新加载
+            </button>
+          </>
+        }
+      >
+        <div className="settings-form">
+          <p className="modal-text">
+            确定重新加载当前生效的配置源 <strong>{refreshConfirmTarget}</strong> 吗？远程配置源会重新拉取最新内容，本地配置源会重新读取文件，并按本地 service.yaml 设置应用。
+          </p>
+          <div className="hint-line">
+            <AlertTriangle size={14} />
+            <span>重新加载前会自动备份当前配置；解析或应用失败时当前运行配置保持不变。</span>
+          </div>
+          {refreshError && (
+            <div className="form-error">
+              <AlertTriangle size={14} /> 重新加载失败：{refreshError}
+            </div>
+          )}
+        </div>
       </Modal>
 
       <Modal
