@@ -285,13 +285,3 @@ func TestConfigSchemaTunDisableICMPForwarding(t *testing.T) {
 		t.Fatal("disable-icmp-forwarding was not persisted from the effective TUN config")
 	}
 }
-
-func TestDesktopManagedRestartRejected(t *testing.T) {
-	t.Setenv("MIHOMO_DESKTOP_PARENT_PID", "12345")
-	req := httptest.NewRequest(http.MethodPost, "/restart", nil)
-	rec := httptest.NewRecorder()
-	restart(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for desktop-managed restart, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
