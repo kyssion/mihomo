@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/metacubex/mihomo/hub/executor"
@@ -22,6 +23,12 @@ func restartRouter() http.Handler {
 }
 
 func restart(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(os.Getenv("MIHOMO_DESKTOP_PARENT_PID")) != "" {
+		render.Status(r, http.StatusConflict)
+		render.JSON(w, r, newError("desktop-managed kernel restart is handled by the desktop shell"))
+		recordAudit(r, "maintenance", "maintenance.restart", "core", "桌面模式下拒绝内核自重启", nil)
+		return
+	}
 	// modify from https://github.com/AdguardTeam/AdGuardHome/blob/595484e0b3fb4c457f9bb727a6b94faa78a66c5f/internal/home/controlupdate.go#L108
 	execPath, err := os.Executable()
 	if err != nil {
