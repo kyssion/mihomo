@@ -228,6 +228,7 @@ func resetConfigs(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源失败", err)
 		return
 	}
+	closeAllActiveConnections()
 	recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源", nil)
 	render.JSON(w, r, render.M{"status": "ok"})
 }
@@ -717,6 +718,7 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := configPatchDetail(general)
 	before := executor.SnapshotGeneral()
+	previousMode := executor.GetGeneral().Mode
 
 	var applied *config.General
 	err := executor.PatchGeneral(func(current *config.General) {
@@ -810,6 +812,11 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError(err.Error()))
 		recordAudit(r, "config", "config.patch", "runtime", detail, err)
 		return
+	}
+	if applied != nil && applied.Mode != previousMode {
+		// Switching rule/global/direct mode only affects new connections;
+		// drop existing ones so mode changes take effect immediately.
+		closeAllActiveConnections()
 	}
 	recordAudit(r, "config", "config.patch", "runtime", detail, nil)
 
@@ -925,6 +932,7 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	executor.ApplyConfig(cfg, force)
+	closeAllActiveConnections()
 	if m := configmanager.Current(); m != nil {
 		m.SetTemporaryConfig(data)
 	}

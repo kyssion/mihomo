@@ -61,6 +61,7 @@ export function ProxiesPage() {
   const [testUrl, setTestUrl] = useLocalStorage<string>('mihomo.testUrl', '');
   const [testTimeout, setTestTimeout] = useLocalStorage<string>('mihomo.testTimeout', '5000');
   const [testExpected, setTestExpected] = useLocalStorage<string>('mihomo.testExpected', '');
+  const [closeOnSwitch, setCloseOnSwitch] = useLocalStorage<boolean>('mihomo.closeConnectionsOnSwitch', true);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -164,6 +165,17 @@ export function ProxiesPage() {
     [delays, lookup],
   );
 
+  const closeGroupConnections = async (groupName: string): Promise<boolean> => {
+    if (!closeOnSwitch) return false;
+    try {
+      await api.delete(`/connections?proxy=${encodeURIComponent(groupName)}`);
+      return true;
+    } catch {
+      // Failure to close old connections must not undo a successful switch.
+      return false;
+    }
+  };
+
   const selectProxy = async (group: Proxy, name: string) => {
     if (!isSelectableGroup(group.type)) return;
     if ((localNow[group.name] ?? group.now) === name) return;
@@ -171,7 +183,13 @@ export function ProxiesPage() {
     setLocalNow((prev) => ({ ...prev, [group.name]: name }));
     try {
       await api.put(proxyPath(group.name), { name });
-      toast(`已切换 ${group.name} → ${name}`, 'success');
+      const closed = await closeGroupConnections(group.name);
+      toast(
+        closed
+          ? `已切换 ${group.name} → ${name}，已断开该组旧连接`
+          : `已切换 ${group.name} → ${name}`,
+        'success',
+      );
       poll.refresh();
     } catch (err) {
       setLocalNow((prev) => ({ ...prev, [group.name]: previous }));
@@ -303,6 +321,14 @@ export function ProxiesPage() {
           />
         </div>
         <div className="toolbar-actions">
+          <label className="check-row" title="切换后断开仍走该代理组的旧连接，让新连接立即使用新节点">
+            <input
+              type="checkbox"
+              checked={closeOnSwitch}
+              onChange={(event) => setCloseOnSwitch(event.target.checked)}
+            />
+            <span>切换后断开旧连接</span>
+          </label>
           <label className="check-row">
             <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
             <span>显示隐藏组</span>
@@ -435,12 +461,16 @@ export function ProxiesPage() {
                       onClick={() => void (async () => {
                         try {
                           await api.delete(proxyPath(group.name));
+                          const closed = await closeGroupConnections(group.name);
                           setLocalNow((prev) => {
                             const next = { ...prev };
                             delete next[group.name];
                             return next;
                           });
-                          toast(`已取消固定 ${group.name}`, 'success');
+                          toast(
+                            closed ? `已取消固定 ${group.name}，已断开该组旧连接` : `已取消固定 ${group.name}`,
+                            'success',
+                          );
                           poll.refresh();
                         } catch (err) {
                           toast((err as Error).message || '取消固定失败', 'error');

@@ -669,6 +669,9 @@ func activateConfigSource(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config-source", "config-source.activate", name, "切换配置源失败", err)
 		return
 	}
+	// Existing connections stay bound to the previous config's outbound nodes;
+	// drop them so the newly activated config takes effect immediately.
+	closeAllActiveConnections()
 	recordAudit(r, "config-source", "config-source.activate", name, "切换为当前生效配置源", nil)
 	render.JSON(w, r, render.M{"status": "ok", "active": name})
 }
@@ -689,7 +692,9 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
+	active := false
 	if svc := m.Service(); svc != nil && svc.ActiveConfigSource == name {
+		active = true
 		if err := m.BackupBeforeReload(); err != nil {
 			render.Status(r, http.StatusInternalServerError)
 			render.JSON(w, r, newError(err.Error()))
@@ -706,6 +711,11 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError(err.Error()))
 		recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源失败", err)
 		return
+	}
+	if active {
+		// Manual refresh of the active source applies a new config; close old
+		// connections so they don't keep using the previous nodes/rules.
+		closeAllActiveConnections()
 	}
 	recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源", nil)
 	render.JSON(w, r, render.M{"status": "ok", "source": name})

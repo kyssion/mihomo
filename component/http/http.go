@@ -13,6 +13,7 @@ import (
 	"github.com/metacubex/mihomo/component/dialer"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/listener/inner"
+	"github.com/metacubex/mihomo/tunnel"
 
 	"github.com/metacubex/http"
 )
@@ -78,8 +79,14 @@ func HttpRequest(ctx context.Context, url, method string, header map[string][]st
 			if opt.dialer != nil {
 				return opt.dialer.DialContext(ctx, network, address)
 			}
-			if conn, err := inner.HandleTcp(inner.GetTunnel(), address, opt.specialProxy); err == nil {
-				return conn, nil
+			// The inner tunnel rejects INNER connections while suspended
+			// (startup validation, proxy paused, config reload), closing the
+			// pipe immediately. Skip it in that state and dial directly so
+			// control-plane downloads (geo data, providers, UI updates) work.
+			if tunnel.Status() != tunnel.Suspend {
+				if conn, err := inner.HandleTcp(inner.GetTunnel(), address, opt.specialProxy); err == nil {
+					return conn, nil
+				}
 			}
 			return dialer.DialContext(ctx, network, address)
 		},

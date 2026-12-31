@@ -1460,7 +1460,7 @@ export function SourcesPage() {
           <div className="hint-line">
             <AlertTriangle size={14} />
             <span>
-              切换前会自动快照当前 service.yaml 与生效中的本地配置源。若新配置解析或应用失败，当前运行配置和生效配置源保持不变。
+              切换前会自动快照当前 service.yaml 与生效中的本地配置源。若新配置解析或应用失败，当前运行配置和生效配置源保持不变；切换成功后会断开现有连接，让新配置立即生效。
             </span>
           </div>
           {activateDiffLoading ? (

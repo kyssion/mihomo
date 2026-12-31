@@ -115,18 +115,40 @@ func connectionMatchesProxy(info *statistic.TrackerInfo, proxy string) bool {
 	return false
 }
 
+func closeAllActiveConnections() {
+	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
+		_ = c.Close()
+		return true
+	})
+}
+
+func closeGroupConnections(proxy string) {
+	if proxy == "" {
+		return
+	}
+	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
+		if connectionMatchesProxy(c.Info(), proxy) {
+			_ = c.Close()
+		}
+		return true
+	})
+}
+
 func closeAllConnections(w http.ResponseWriter, r *http.Request) {
 	proxyFilter := r.URL.Query().Get("proxy")
 	ruleFilter := r.URL.Query().Get("rule")
+	if proxyFilter == "" && ruleFilter == "" {
+		closeAllActiveConnections()
+		render.NoContent(w, r)
+		return
+	}
 	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
-		if proxyFilter != "" || ruleFilter != "" {
-			info := c.Info()
-			if proxyFilter != "" && !connectionMatchesProxy(info, proxyFilter) {
-				return true
-			}
-			if ruleFilter != "" && connectionRuleLabel(info) != ruleFilter {
-				return true
-			}
+		info := c.Info()
+		if proxyFilter != "" && !connectionMatchesProxy(info, proxyFilter) {
+			return true
+		}
+		if ruleFilter != "" && connectionRuleLabel(info) != ruleFilter {
+			return true
 		}
 		_ = c.Close()
 		return true

@@ -3192,17 +3192,30 @@ input[type='checkbox'] {
   align-items: center;
   justify-content: center;
   padding: 18px;
+  overflow: hidden;
   z-index: 100;
 }
 
 .modal {
   width: 100%;
+  max-width: 100%;
+  max-height: calc(100vh - 36px);
+  max-height: calc(100dvh - 36px);
+  display: flex;
+  flex-direction: column;
   background: var(--surface-solid);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   overflow: hidden;
   animation: modal-in 0.16s ease;
+}
+
+.modal-maximized {
+  width: 100%;
+  max-width: none;
+  height: calc(100vh - 36px);
+  height: calc(100dvh - 36px);
 }
 
 @keyframes modal-in {
@@ -3217,21 +3230,42 @@ input[type='checkbox'] {
 }
 
 .modal-head {
+  flex: 0 0 auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 18px 0;
+  padding: 16px 18px 12px;
 }
 
 .modal-head h3 {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   font-size: 15px;
   font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.modal-head-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal-head-actions .icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
 }
 
 .modal-body {
-  padding: 14px 18px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 18px 18px;
   font-size: 13px;
   color: var(--text-2);
 }
@@ -3242,10 +3276,15 @@ input[type='checkbox'] {
 }
 
 .modal-foot {
+  flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 0 18px 18px;
+  padding: 12px 18px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-solid);
 }
 
 .empty-state {
@@ -3391,12 +3430,14 @@ input[type='checkbox'] {
 
 .auth-screen {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 22px;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .auth-glow {
@@ -4143,8 +4184,31 @@ input[type='checkbox'] {
     grid-template-columns: 1fr;
   }
 
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal,
+  .modal-maximized {
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
+  }
+
+  .modal-maximized {
+    height: calc(100vh - 20px);
+    height: calc(100dvh - 20px);
+  }
+
+  .modal-head {
+    padding: 14px 15px 10px;
+  }
+
+  .modal-body {
+    padding: 2px 15px 15px;
+  }
+
   .modal-foot {
-    padding: 0 15px 15px;
+    padding: 10px 15px 15px;
   }
 }
 

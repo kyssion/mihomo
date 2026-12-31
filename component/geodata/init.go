@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
+	"github.com/metacubex/mihomo/component/dialer"
 	mihomoHttp "github.com/metacubex/mihomo/component/http"
 	"github.com/metacubex/mihomo/component/mmdb"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 
 	"github.com/metacubex/http"
 )
@@ -68,23 +71,68 @@ func SetASNUrl(url string) {
 	asnUrl = url
 }
 
-func downloadToPath(url string, path string) (err error) {
+func downloadToPath(url string, path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
 	defer cancel()
-	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil)
-	if err != nil {
-		return
+	err := downloadToPathWith(ctx, url, path)
+	if err == nil {
+		return nil
 	}
-	defer resp.Body.Close()
+	// When the tunnel is active, the request goes through the current rules.
+	// If that fails (e.g. the selected proxy is unreachable or REJECTed), retry
+	// directly so geodata bootstrap still has a chance to succeed.
+	if tunnel.Status() == tunnel.Suspend {
+		return err
+	}
+	log.Warnln("Geodata download via tunnel failed: %s, retrying directly", err.Error())
+	if directErr := downloadToPathWith(ctx, url, path, mihomoHttp.WithDialer(dialer.NewDialer())); directErr != nil {
+		return fmt.Errorf("%w (direct retry failed: %v)", err, directErr)
+	}
+	return nil
+}
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+func downloadToPathWith(ctx context.Context, url string, path string, options ...mihomoHttp.Option) error {
+	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil, options...)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
+	defer resp.Body.Close()
 
-	return err
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("unexpected HTTP status: %s", resp.Status)
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := io.Copy(tmp, resp.Body); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func InitGeoSite() error {

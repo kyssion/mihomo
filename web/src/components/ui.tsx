@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { LoaderCircle, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { LoaderCircle, Maximize2, Minimize2, X } from 'lucide-react';
 import { classNames } from '../lib/format';
 
 export function Card({
@@ -109,8 +109,12 @@ export function Modal({
   width?: number;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [maximized, setMaximized] = useState(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setMaximized(false);
+      return;
+    }
     const previousOverflow = document.body.style.overflow;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.body.style.overflow = 'hidden';
@@ -148,17 +152,28 @@ export function Modal({
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
         ref={dialogRef}
-        className="modal"
-        style={{ maxWidth: width }}
+        className={classNames('modal', maximized && 'modal-maximized')}
+        style={maximized ? undefined : { maxWidth: width }}
         role="dialog"
         aria-modal="true"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal-head">
           <h3>{title}</h3>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
-            <X size={18} />
-          </button>
+          <div className="modal-head-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setMaximized((value) => !value)}
+              aria-label={maximized ? '还原窗口' : '最大化窗口'}
+              title={maximized ? '还原窗口' : '最大化窗口'}
+            >
+              {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭" title="关闭">
+              <X size={18} />
+            </button>
+          </div>
         </header>
         <div className="modal-body">{children}</div>
         {footer && <footer className="modal-foot">{footer}</footer>}
