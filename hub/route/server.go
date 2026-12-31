@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -527,13 +526,12 @@ func hello(w http.ResponseWriter, r *http.Request) {
 }
 
 func traffic(w http.ResponseWriter, r *http.Request) {
-	var wsConn net.Conn
-	if r.Header.Get("Upgrade") == "websocket" {
-		var err error
-		wsConn, _, err = wsUpgrade(r, w)
-		if err != nil {
-			return
-		}
+	wsConn, err := openStream(r, w)
+	if err != nil {
+		return
+	}
+	if wsConn != nil {
+		defer wsConn.Close()
 	}
 
 	if wsConn == nil {
@@ -545,8 +543,14 @@ func traffic(w http.ResponseWriter, r *http.Request) {
 	defer tick.Stop()
 	t := statistic.DefaultManager
 	buf := &bytes.Buffer{}
-	var err error
-	for range tick.C {
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-wsConn.Done():
+			return
+		case <-tick.C:
+		}
 		buf.Reset()
 		up, down := t.Now()
 		upTotal, downTotal := t.Total()
@@ -563,7 +567,7 @@ func traffic(w http.ResponseWriter, r *http.Request) {
 			_, err = w.Write(buf.Bytes())
 			w.(http.Flusher).Flush()
 		} else {
-			err = wsWriteServerText(wsConn, buf.Bytes())
+			err = wsConn.writeText(buf.Bytes())
 		}
 
 		if err != nil {
@@ -573,13 +577,12 @@ func traffic(w http.ResponseWriter, r *http.Request) {
 }
 
 func memory(w http.ResponseWriter, r *http.Request) {
-	var wsConn net.Conn
-	if r.Header.Get("Upgrade") == "websocket" {
-		var err error
-		wsConn, _, err = wsUpgrade(r, w)
-		if err != nil {
-			return
-		}
+	wsConn, err := openStream(r, w)
+	if err != nil {
+		return
+	}
+	if wsConn != nil {
+		defer wsConn.Close()
 	}
 
 	if wsConn == nil {
@@ -591,9 +594,15 @@ func memory(w http.ResponseWriter, r *http.Request) {
 	defer tick.Stop()
 	t := statistic.DefaultManager
 	buf := &bytes.Buffer{}
-	var err error
 	first := true
-	for range tick.C {
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-wsConn.Done():
+			return
+		case <-tick.C:
+		}
 		buf.Reset()
 
 		inuse := t.Memory()
@@ -613,7 +622,7 @@ func memory(w http.ResponseWriter, r *http.Request) {
 			_, err = w.Write(buf.Bytes())
 			w.(http.Flusher).Flush()
 		} else {
-			err = wsWriteServerText(wsConn, buf.Bytes())
+			err = wsConn.writeText(buf.Bytes())
 		}
 
 		if err != nil {
@@ -718,13 +727,12 @@ func getLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var wsConn net.Conn
-	if r.Header.Get("Upgrade") == "websocket" {
-		var err error
-		wsConn, _, err = wsUpgrade(r, w)
-		if err != nil {
-			return
-		}
+	wsConn, err := openStream(r, w)
+	if err != nil {
+		return
+	}
+	if wsConn != nil {
+		defer wsConn.Close()
 	}
 
 	if wsConn == nil {
@@ -747,7 +755,19 @@ func getLogs(w http.ResponseWriter, r *http.Request) {
 		close(ch)
 	}()
 
-	for logM := range ch {
+	for {
+		var logM log.Event
+		select {
+		case <-r.Context().Done():
+			return
+		case <-wsConn.Done():
+			return
+		case event, ok := <-ch:
+			if !ok {
+				return
+			}
+			logM = event
+		}
 		if logM.LogLevel < level {
 			continue
 		}
@@ -777,7 +797,7 @@ func getLogs(w http.ResponseWriter, r *http.Request) {
 			_, err = w.Write(buf.Bytes())
 			w.(http.Flusher).Flush()
 		} else {
-			err = wsWriteServerText(wsConn, buf.Bytes())
+			err = wsConn.writeText(buf.Bytes())
 		}
 
 		if err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/metacubex/mihomo/component/nat"
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/component/proxydialer"
+	"github.com/metacubex/mihomo/component/proxystate"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/slowdown"
 	"github.com/metacubex/mihomo/component/sniffer"
@@ -38,17 +39,18 @@ const (
 )
 
 var (
-	status        = atomic.NewInt32Enum(Suspend)
-	udpInit       sync.Once
-	udpQueues     []chan C.PacketAdapter
-	natTable      = nat.New()
-	rules         []C.Rule
-	listeners     = make(map[string]C.InboundListener)
-	subRules      map[string][]C.Rule
-	proxies       = make(map[string]C.Proxy)
-	providers     map[string]P.ProxyProvider
-	ruleProviders map[string]P.RuleProvider
-	configMux     sync.RWMutex
+	status         = atomic.NewInt32Enum(Suspend)
+	udpInit        sync.Once
+	udpQueues      []chan queuedPacket
+	natTable       = nat.New()
+	ruleGeneration uint64
+	rules          []C.Rule
+	listeners      = make(map[string]C.InboundListener)
+	subRules       map[string][]C.Rule
+	proxies        = make(map[string]C.Proxy)
+	providers      map[string]P.ProxyProvider
+	ruleProviders  map[string]P.RuleProvider
+	configMux      sync.RWMutex
 
 	// for compatibility, lazy init
 	tcpQueue  chan C.ConnContext
@@ -82,15 +84,29 @@ func (t tunnel) HandleTCPConn(conn net.Conn, metadata *C.Metadata) {
 	handleTCPConn(connCtx)
 }
 
+// Capture the session before enqueuing. A fast pause/resume must not revive
+// queued packets or in-flight dials from the previous session.
+type queuedPacket struct {
+	C.PacketAdapter
+	session context.Context
+}
+
+func sessionFor(t C.Type) context.Context {
+	if t == C.INNER && Status() == Inner {
+		return context.Background()
+	}
+	return proxystate.Session()
+}
+
 func initUDP() {
 	numUDPWorkers := 4
 	if num := runtime.GOMAXPROCS(0); num > numUDPWorkers {
 		numUDPWorkers = num
 	}
 
-	udpQueues = make([]chan C.PacketAdapter, numUDPWorkers)
+	udpQueues = make([]chan queuedPacket, numUDPWorkers)
 	for i := 0; i < numUDPWorkers; i++ {
-		queue := make(chan C.PacketAdapter, queueCapacity)
+		queue := make(chan queuedPacket, queueCapacity)
 		udpQueues[i] = queue
 		go processUDP(queue)
 	}
@@ -106,7 +122,7 @@ func (t tunnel) HandleUDPPacket(packet C.UDPPacket, metadata *C.Metadata) {
 	queueNo := uint(hash) % uint(len(udpQueues))
 
 	select {
-	case udpQueues[queueNo] <- packetAdapter:
+	case udpQueues[queueNo] <- queuedPacket{packetAdapter, sessionFor(metadata.Type)}:
 	default:
 		packet.Drop()
 	}
@@ -116,17 +132,11 @@ func (t tunnel) NatTable() C.NatTable {
 	return natTable
 }
 
-func (t tunnel) Proxies() map[string]C.Proxy {
-	return proxies
-}
+func (t tunnel) Proxies() map[string]C.Proxy { return Proxies() }
 
-func (t tunnel) Providers() map[string]P.ProxyProvider {
-	return providers
-}
+func (t tunnel) Providers() map[string]P.ProxyProvider { return Providers() }
 
-func (t tunnel) RuleProviders() map[string]P.RuleProvider {
-	return ruleProviders
-}
+func (t tunnel) RuleProviders() map[string]P.RuleProvider { return RuleProviders() }
 
 func (t tunnel) RuleUpdateCallback() *utils.Callback[P.RuleProvider] {
 	return ruleUpdateCallback
@@ -200,6 +210,13 @@ func Rules() []C.Rule {
 	return rules
 }
 
+// RuleTables returns the main and nested rules from one routing generation.
+func RuleTables() ([]C.Rule, map[string][]C.Rule, uint64) {
+	configMux.RLock()
+	defer configMux.RUnlock()
+	return rules, subRules, ruleGeneration
+}
+
 // SubRules returns all sub-rule groups.
 func SubRules() map[string][]C.Rule {
 	configMux.RLock()
@@ -208,7 +225,27 @@ func SubRules() map[string][]C.Rule {
 }
 
 func Listeners() map[string]C.InboundListener {
+	configMux.RLock()
+	defer configMux.RUnlock()
 	return listeners
+}
+
+// UpdateRouting publishes the tables for one configuration together. Published
+// maps and slices are immutable. A lookup keeps its snapshot during slow DNS.
+func UpdateRouting(p map[string]C.Proxy, pp map[string]P.ProxyProvider, r []C.Rule, sr map[string][]C.Rule, rp map[string]P.RuleProvider) {
+	configMux.Lock()
+	proxies, providers, rules, subRules, ruleProviders = p, pp, r, sr, rp
+	ruleGeneration++
+	configMux.Unlock()
+}
+
+func activeSniffer() *sniffer.Dispatcher {
+	configMux.RLock()
+	defer configMux.RUnlock()
+	if !sniffingEnable {
+		return nil
+	}
+	return snifferDispatcher
 }
 
 // UpdateRules handle update rules
@@ -218,6 +255,7 @@ func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProvi
 	oldSubRule = subRules
 	oldRuleProviders = ruleProviders
 	rules = newRules
+	ruleGeneration++
 	ruleProviders = newRuleProviders
 	subRules = newSubRule
 	configMux.Unlock()
@@ -226,16 +264,22 @@ func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProvi
 
 // Proxies return all proxies
 func Proxies() map[string]C.Proxy {
+	configMux.RLock()
+	defer configMux.RUnlock()
 	return proxies
 }
 
 // Providers return all compatible providers
 func Providers() map[string]P.ProxyProvider {
+	configMux.RLock()
+	defer configMux.RUnlock()
 	return providers
 }
 
 // RuleProviders return all loaded rule providers
 func RuleProviders() map[string]P.RuleProvider {
+	configMux.RLock()
+	defer configMux.RUnlock()
 	return ruleProviders
 }
 
@@ -329,7 +373,10 @@ func preHandleMetadata(metadata *C.Metadata) error {
 	return nil
 }
 
-func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
+func resolveMetadata(session context.Context, metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
+	configMux.RLock()
+	proxies, rules, subRules := proxies, rules, subRules
+	configMux.RUnlock()
 	if metadata.SpecialProxy != "" {
 		var exist bool
 		proxy, exist = proxies[metadata.SpecialProxy]
@@ -351,7 +398,7 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 	helper := C.RuleMatchHelper{
 		ResolveIP: func() {
 			if !resolved && metadata.Host != "" && !metadata.Resolved() {
-				ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
+				ctx, cancel := context.WithTimeout(session, resolver.DefaultDNSTimeout)
 				defer cancel()
 				ip, err := resolver.ResolveIP(ctx, metadata.Host)
 				if err != nil {
@@ -420,20 +467,20 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 		proxy = proxies["GLOBAL"]
 	// Rule
 	default:
-		proxy, rule, err = match(metadata, helper)
+		proxy, rule, err = match(metadata, helper, proxies, rules, subRules)
 	}
 	return
 }
 
 // processUDP starts a loop to handle udp packet
-func processUDP(queue chan C.PacketAdapter) {
+func processUDP(queue chan queuedPacket) {
 	for conn := range queue {
-		handleUDPConn(conn)
+		handleUDPConn(conn.session, conn.PacketAdapter)
 	}
 }
 
-func handleUDPConn(packet C.PacketAdapter) {
-	if !isHandle(packet.Metadata().Type) {
+func handleUDPConn(session context.Context, packet C.PacketAdapter) {
+	if session.Err() != nil || !isHandle(packet.Metadata().Type) {
 		packet.Drop()
 		return
 	}
@@ -455,7 +502,7 @@ func handleUDPConn(packet C.PacketAdapter) {
 	key := packet.Key()
 	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
 		sender := newPacketSender()
-		if sniffingEnable && snifferDispatcher.Enable() {
+		if snifferDispatcher := activeSniffer(); snifferDispatcher.Enable() {
 			return snifferDispatcher.UDPSniff(packet, sender)
 		}
 		return sender
@@ -472,14 +519,14 @@ func handleUDPConn(packet C.PacketAdapter) {
 
 			_ = preHandleMetadata(metadata) // error was pre-checked
 
-			proxy, rule, err := resolveMetadata(metadata)
+			proxy, rule, err := resolveMetadata(session, metadata)
 			if err != nil {
 				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
 				return nil, nil, err
 			}
 
 			dialMetadata := metadata.Pure()
-			ctx, cancel := context.WithTimeout(context.Background(), C.DefaultUDPTimeout)
+			ctx, cancel := context.WithTimeout(session, C.DefaultUDPTimeout)
 			defer cancel()
 			rawPc, err := retry(ctx, func(ctx context.Context) (C.PacketConn, error) {
 				return proxy.ListenPacketContext(ctx, dialMetadata)
@@ -489,10 +536,20 @@ func handleUDPConn(packet C.PacketAdapter) {
 			if err != nil {
 				return nil, nil, err
 			}
+			if err := ctx.Err(); err != nil {
+				_ = rawPc.Close()
+				return nil, nil, err
+			}
 			logMetadata(metadata, rule, rawPc)
 
 			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true)
 
+			// Register before checking cancellation: pause either sees the
+			// tracker in its sweep, or we close it here.
+			if session.Err() != nil {
+				_ = pc.Close()
+				return nil, nil, session.Err()
+			}
 			sender.AddMapping(originMetadata, dialMetadata)
 			oAddrPort := dialMetadata.AddrPort()
 			writeBackProxy := nat.NewWriteBackProxy(packet)
@@ -515,7 +572,8 @@ func handleUDPConn(packet C.PacketAdapter) {
 }
 
 func handleTCPConn(connCtx C.ConnContext) {
-	if !isHandle(connCtx.Metadata().Type) {
+	session := sessionFor(connCtx.Metadata().Type)
+	if session.Err() != nil || !isHandle(connCtx.Metadata().Type) {
 		_ = connCtx.Conn().Close()
 		return
 	}
@@ -539,7 +597,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 
 	conn := connCtx.Conn()
 	conn.ResetPeeked() // reset before sniffer
-	if sniffingEnable && snifferDispatcher.Enable() {
+	if snifferDispatcher := activeSniffer(); snifferDispatcher.Enable() {
 		// Try to sniff a domain when `preHandleMetadata` failed, this is usually
 		// caused by a "Fake DNS record missing" error when enhanced-mode is fake-ip.
 		if snifferDispatcher.TCPSniff(conn, metadata) {
@@ -566,7 +624,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 		}()
 	}
 
-	proxy, rule, err := resolveMetadata(metadata)
+	proxy, rule, err := resolveMetadata(session, metadata)
 	if err != nil {
 		log.Warnln("[Metadata] parse failed: %s", err.Error())
 		return
@@ -586,7 +644,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 	var peekBytes []byte
 	var peekLen int
 
-	ctx, cancel := context.WithTimeout(context.Background(), C.DefaultTCPTimeout)
+	ctx, cancel := context.WithTimeout(session, C.DefaultTCPTimeout)
 	defer cancel()
 	remoteConn, err := retry(ctx, func(ctx context.Context) (remoteConn C.Conn, err error) {
 		remoteConn, err = proxy.DialContext(ctx, dialMetadata)
@@ -594,6 +652,10 @@ func handleTCPConn(connCtx C.ConnContext) {
 			return
 		}
 
+		if err = ctx.Err(); err != nil {
+			_ = remoteConn.Close()
+			return nil, err
+		}
 		if N.NeedHandshake(remoteConn) {
 			defer func() {
 				if err != nil {
@@ -609,6 +671,9 @@ func handleTCPConn(connCtx C.ConnContext) {
 			}()
 			peekMutex.Lock()
 			defer peekMutex.Unlock()
+			if err = ctx.Err(); err != nil {
+				return
+			}
 			peekBytes, _ = conn.Peek(conn.Buffered())
 			_, err = remoteConn.Write(peekBytes)
 			if err != nil {
@@ -632,6 +697,10 @@ func handleTCPConn(connCtx C.ConnContext) {
 		_ = remoteConn.Close()
 	}(remoteConn)
 
+	// Publish before checking cancellation, as for UDP above.
+	if session.Err() != nil {
+		return
+	}
 	_ = conn.SetReadDeadline(time.Now()) // stop unfinished peek
 	peekMutex.Lock()
 	defer peekMutex.Unlock()
@@ -666,16 +735,14 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
 	}
 }
 
-func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, error) {
-	configMux.RLock()
-	defer configMux.RUnlock()
+func match(metadata *C.Metadata, helper C.RuleMatchHelper, proxies map[string]C.Proxy, rules []C.Rule, subRules map[string][]C.Rule) (C.Proxy, C.Rule, error) {
 
 	var rematchChain []string
 	for {
 		var rematchProxy C.Proxy
 		var rematchRule C.Rule
 	GetRules:
-		for _, rule := range getRules(metadata) {
+		for _, rule := range getRules(metadata, rules, subRules) {
 			if matched, ada := rule.Match(metadata, helper); matched {
 				adapter, ok := proxies[ada]
 				if !ok {
@@ -725,7 +792,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 	}
 }
 
-func getRules(metadata *C.Metadata) []C.Rule {
+func getRules(metadata *C.Metadata, rules []C.Rule, subRules map[string][]C.Rule) []C.Rule {
 	if sr, ok := subRules[metadata.SpecialRules]; ok {
 		log.Debugln("[Rule] use %s rules", metadata.SpecialRules)
 		return sr
@@ -754,6 +821,9 @@ func shouldStopRetry(err error) bool {
 func retry[T any](ctx context.Context, ft func(context.Context) (T, error), fe func(err error)) (t T, err error) {
 	s := slowdown.New()
 	for i := 0; i < 10; i++ {
+		if err = ctx.Err(); err != nil {
+			return
+		}
 		t, err = ft(ctx)
 		if err != nil {
 			if fe != nil {

@@ -628,14 +628,18 @@ func PatchInboundListeners(newListenerMap map[string]C.InboundListener, tunnel C
 	inboundMux.Lock()
 	defer inboundMux.Unlock()
 
+	// Release removed and changed listeners first, including renamed entries
+	// and pairs exchanging ports. Binding must not depend on map iteration.
+	for name, old := range inboundListeners {
+		next, exists := newListenerMap[name]
+		if (!exists && dropOld) || (exists && !old.Config().Equal(next.Config())) {
+			_ = old.Close()
+			delete(inboundListeners, name)
+		}
+	}
 	for name, newListener := range newListenerMap {
-		if oldListener, ok := inboundListeners[name]; ok {
-			if !oldListener.Config().Equal(newListener.Config()) {
-				_ = oldListener.Close()
-				delete(inboundListeners, name)
-			} else {
-				continue
-			}
+		if _, ok := inboundListeners[name]; ok {
+			continue
 		}
 		if err := newListener.Listen(tunnel); err != nil {
 			_ = newListener.Close()
@@ -645,14 +649,6 @@ func PatchInboundListeners(newListenerMap map[string]C.InboundListener, tunnel C
 		inboundListeners[name] = newListener
 	}
 
-	if dropOld {
-		for name, oldListener := range inboundListeners {
-			if _, ok := newListenerMap[name]; !ok {
-				_ = oldListener.Close()
-				delete(inboundListeners, name)
-			}
-		}
-	}
 }
 
 // InboundListening reports successful registrations, including after a failed

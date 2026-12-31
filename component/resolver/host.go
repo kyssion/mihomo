@@ -51,15 +51,19 @@ func (h *Hosts) Search(domain string, isDomain bool) (*HostValue, bool) {
 
 	if value := tree.Search(domain); value != nil {
 		hostValue := value.Data()
-		for {
-			if isDomain && hostValue.IsDomain {
-				return &hostValue, true
-			} else {
-				if node := tree.Search(hostValue.Domain); node != nil {
-					hostValue = node.Data()
-				} else {
+		if !isDomain && hostValue.IsDomain {
+			// Embedders may supply an unvalidated tree.
+			seen := make(map[*trie.Node[HostValue]]struct{})
+			for hostValue.IsDomain {
+				if _, ok := seen[value]; ok {
+					return nil, false
+				}
+				seen[value] = struct{}{}
+				value = tree.Search(hostValue.Domain)
+				if value == nil {
 					break
 				}
+				hostValue = value.Data()
 			}
 		}
 		if isDomain == hostValue.IsDomain {

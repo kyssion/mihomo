@@ -15,19 +15,21 @@ type Record struct {
 }
 
 var (
-	historyMu      sync.Mutex
-	historyRecords = make([]Record, 0, historyCapacity)
+	historyMu                 sync.Mutex
+	historyRecords            [historyCapacity]Record
+	historyNext, historyCount int
 )
 
 func appendHistory(level LogLevel, payload string) {
 	historyMu.Lock()
-	historyRecords = append(historyRecords, Record{
+	historyRecords[historyNext] = Record{
 		Time:    time.Now(),
 		Level:   level.String(),
 		Payload: payload,
-	})
-	if len(historyRecords) > historyCapacity {
-		historyRecords = append([]Record(nil), historyRecords[len(historyRecords)-historyCapacity:]...)
+	}
+	historyNext = (historyNext + 1) % historyCapacity
+	if historyCount < historyCapacity {
+		historyCount++
 	}
 	historyMu.Unlock()
 }
@@ -42,18 +44,20 @@ func Recent(limit int) []Record {
 	}
 	historyMu.Lock()
 	defer historyMu.Unlock()
-	start := len(historyRecords) - limit
-	if start < 0 {
-		start = 0
+	if limit > historyCount {
+		limit = historyCount
 	}
-	out := make([]Record, len(historyRecords)-start)
-	copy(out, historyRecords[start:])
+	start := (historyNext + historyCapacity - limit) % historyCapacity
+	out := make([]Record, limit)
+	n := copy(out, historyRecords[start:])
+	copy(out[n:], historyRecords[:limit-n])
 	return out
 }
 
 // ClearHistoryForTest clears captured records; intended for unit tests.
 func ClearHistoryForTest() {
 	historyMu.Lock()
-	historyRecords = historyRecords[:0]
+	historyRecords = [historyCapacity]Record{}
+	historyCount, historyNext = 0, 0
 	historyMu.Unlock()
 }

@@ -7,14 +7,20 @@ import (
 	"context"
 	"sync"
 
+	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/contextutils"
 )
 
 var (
 	mu            sync.Mutex
-	session, stop = context.WithCancel(context.Background())
+	session, stop = newSession()
 	resume        chan struct{}
 )
+
+func newSession() (atomic.TypedValue[context.Context], context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	return atomic.NewTypedValue(ctx), cancel
+}
 
 func SetPaused(paused bool) {
 	mu.Lock()
@@ -26,7 +32,9 @@ func SetPaused(paused bool) {
 		resume = make(chan struct{})
 		stop()
 	} else {
-		session, stop = context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
+		session.Store(ctx)
+		stop = cancel
 		close(resume)
 		resume = nil
 	}
@@ -35,9 +43,7 @@ func SetPaused(paused bool) {
 // Session is cancelled on pause. Explicit management requests use their own
 // context and remain available while the proxy is stopped.
 func Session() context.Context {
-	mu.Lock()
-	defer mu.Unlock()
-	return session
+	return session.Load()
 }
 
 // Wait blocks a worker until the proxy is enabled or its owner is closed.

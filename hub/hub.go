@@ -52,10 +52,13 @@ func WithSecret(secret string) Option {
 }
 
 // ApplyConfig dispatch configure to all parts include ExternalController
-func ApplyConfig(cfg *config.Config) {
+func ApplyConfig(cfg *config.Config) error {
+	if err := executor.ApplyConfig(cfg, true); err != nil {
+		return err
+	}
 	applyRoute(cfg)
-	executor.ApplyConfig(cfg, true)
 	route.ResetRuleWindowStats()
+	return nil
 }
 
 func applyRoute(cfg *config.Config) {
@@ -100,8 +103,7 @@ func Parse(configBytes []byte, options ...Option) error {
 		option(cfg)
 	}
 
-	ApplyConfig(cfg)
-	return nil
+	return ApplyConfig(cfg)
 }
 
 // ParseWithService parses Clash YAML bytes with the local service config
@@ -115,8 +117,7 @@ func ParseWithService(configBytes []byte, svc *config.ServiceConfig, options ...
 	for _, option := range options {
 		option(cfg)
 	}
-	ApplyConfig(cfg)
-	return nil
+	return ApplyConfig(cfg)
 }
 
 // ApplyRuntimeWithService parses and applies a Clash YAML config without
@@ -130,7 +131,9 @@ func ApplyRuntimeWithService(configBytes []byte, svc *config.ServiceConfig, opti
 	for _, option := range options {
 		option(cfg)
 	}
-	executor.ApplyConfig(cfg, true)
+	if err := executor.ApplyConfig(cfg, true); err != nil {
+		return err
+	}
 	route.ResetRuleWindowStats()
 	return nil
 }

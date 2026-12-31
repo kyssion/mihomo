@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { mergeFrame, type ConnectionFrame } from '../lib/streams';
 import { useNow, usePoll, useWebSocket } from '../lib/hooks';
 import { classNames, formatBytes, formatDateTime, formatDurationFrom, formatRate } from '../lib/format';
 import { useApp } from '../context/AppContext';
@@ -191,44 +192,61 @@ export function ConnectionsPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const [history, setHistory] = useState<ClosedConnection[]>([]);
-  const prevSamplesRef = useRef<Map<string, { up: number; down: number; at: number }>>(new Map());
+  const prevSamplesRef = useRef<{ items: TrackerInfo[]; byID: Map<string, TrackerInfo>; at: number } | null>(null);
+  const [pollFallback, setPollFallback] = useState(false);
   const now = useNow(1000);
 
-  const wsStatus = useWebSocket<ConnectionsSnapshot>(
-    '/connections?interval=1000',
-    useCallback((data) => setWsSnapshot(data), []),
+  const wsStatus = useWebSocket<ConnectionFrame>(
+    '/connections?interval=1000&delta=true',
+    useCallback((data) => setWsSnapshot((previous) => mergeFrame(previous, data)), []),
   );
 
+  const streaming = wsStatus === 'open';
   useEffect(() => {
-    if (wsStatus !== 'open') setWsSnapshot(null);
-  }, [wsStatus]);
+    if (streaming) {
+      setPollFallback(false);
+      return;
+    }
+    setWsSnapshot(null);
+    // Give a new socket time to deliver its initial snapshot before doing
+    // a second full fetch. Keep polling if the connection stalls or retries.
+    const timer = window.setTimeout(() => setPollFallback(true), 1500);
+    return () => window.clearTimeout(timer);
+  }, [streaming]);
 
-  const poll = usePoll<ConnectionsSnapshot>(() => api.get<ConnectionsSnapshot>('/connections'), wsStatus === 'open' ? null : 3000);
+  const poll = usePoll<ConnectionsSnapshot>(
+    () => api.get<ConnectionsSnapshot>('/connections'),
+    pollFallback && !streaming ? 3000 : false,
+  );
 
-  const snapshot = wsStatus === 'open' ? wsSnapshot ?? poll.data : poll.data;
+  const snapshot = streaming ? wsSnapshot ?? poll.data : poll.data;
   const connections = useMemo(() => snapshot?.connections ?? [], [snapshot]);
 
   useEffect(() => {
     const at = Date.now();
     const prev = prevSamplesRef.current;
-    const nextSamples = new Map<string, { up: number; down: number; at: number }>();
+    if (prev && prev.items === connections) {
+      // An empty delta means all rates went to zero.
+      prev.at = at;
+      setRates({});
+      return;
+    }
+    const dt = prev ? (at - prev.at) / 1000 : 0;
+    const byID = new Map<string, TrackerInfo>();
     const nextRates: Record<string, ConnectionRate> = {};
     for (const item of connections) {
-      const old = prev.get(item.id);
-      if (old) {
-        const dt = (at - old.at) / 1000;
-        if (dt > 0.05) {
-          nextRates[item.id] = {
-            up: Math.max(0, (item.upload - old.up) / dt),
-            down: Math.max(0, (item.download - old.down) / dt),
-          };
-        }
+      const old = prev?.byID.get(item.id);
+      if (old && old !== item && dt > 0.05) {
+        nextRates[item.id] = {
+          up: Math.max(0, (item.upload - old.upload) / dt),
+          down: Math.max(0, (item.download - old.download) / dt),
+        };
       }
-      nextSamples.set(item.id, { up: item.upload, down: item.download, at });
+      byID.set(item.id, item);
     }
-    prevSamplesRef.current = nextSamples;
+    prevSamplesRef.current = { items: connections, byID, at };
     setRates(nextRates);
-  }, [connections]);
+  }, [connections, snapshot]);
 
   const networkCounts = useMemo(() => {
     let tcp = 0;
@@ -257,6 +275,7 @@ export function ConnectionsPage() {
     [connections, filters.sourceIP],
   );
 
+  const sortRates = sortBy === 'rate' ? rates : null;
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     const list = connections.filter((item) => {
@@ -268,17 +287,26 @@ export function ConnectionsPage() {
       if (keyword && !connectionSearchText(item).includes(keyword)) return false;
       return true;
     });
-    const rateTotal = (item: TrackerInfo) => (rates[item.id]?.up ?? 0) + (rates[item.id]?.down ?? 0);
+    const rateTotal = (item: TrackerInfo) => (sortRates?.[item.id]?.up ?? 0) + (sortRates?.[item.id]?.down ?? 0);
+    if (sortBy === 'start' || sortBy === 'duration') {
+      const times = new Map(list.map((item) => [item, Date.parse(item.start)]));
+      const direction = sortBy === 'start' ? -1 : 1;
+      return list.sort((a, b) => direction * (times.get(a)! - times.get(b)!));
+    }
     return list.sort((a, b) => {
       if (sortBy === 'download') return b.download - a.download;
       if (sortBy === 'upload') return b.upload - a.upload;
-      if (sortBy === 'rate') return rateTotal(b) - rateTotal(a);
-      const startA = new Date(a.start).getTime();
-      const startB = new Date(b.start).getTime();
-      if (sortBy === 'duration') return startA - startB;
-      return startB - startA;
+      return rateTotal(b) - rateTotal(a);
     });
-  }, [connections, network, filters, search, sortBy, rates]);
+  }, [connections, network, filters, search, sortBy, sortRates]);
+
+  const pageSize = 100;
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  useEffect(() => setPage(1), [network, filters, search, sortBy]);
+  useEffect(() => setPage((value) => Math.min(value, pageCount)), [pageCount]);
 
   const matchesProxyRule = useCallback(
     (item: TrackerInfo) => {
@@ -316,12 +344,6 @@ export function ConnectionsPage() {
     setClosing(id);
     try {
       await api.delete(`/connections/${encodeURIComponent(id)}`);
-      if (wsSnapshot) {
-        setWsSnapshot({
-          ...wsSnapshot,
-          connections: (wsSnapshot.connections ?? []).filter((item) => item.id !== id),
-        });
-      }
       poll.refresh();
       if (historyOpen) void loadHistory();
       setSelected((current) => (current?.id === id ? null : current));
@@ -338,7 +360,6 @@ export function ConnectionsPage() {
     setClosing('__all__');
     try {
       await api.delete('/connections');
-      if (wsSnapshot) setWsSnapshot({ ...wsSnapshot, connections: [] });
       poll.refresh();
       if (historyOpen) void loadHistory();
       toast('已关闭全部连接', 'success');
@@ -358,12 +379,6 @@ export function ConnectionsPage() {
     setClosing('__filtered__');
     try {
       await api.delete(`/connections?${params.toString()}`);
-      if (wsSnapshot) {
-        setWsSnapshot({
-          ...wsSnapshot,
-          connections: (wsSnapshot.connections ?? []).filter((item) => !matchesProxyRule(item)),
-        });
-      }
       poll.refresh();
       if (historyOpen) void loadHistory();
       toast(`已关闭 ${proxyRuleMatches.length} 条匹配的代理/规则连接`, 'success');
@@ -522,13 +537,22 @@ export function ConnectionsPage() {
         <div className="toolbar-status">
           <span className={wsStatus === 'open' ? 'dot dot-green' : 'dot dot-amber'} />
           <span className="muted">
-            {wsStatus === 'open' ? '实时推送中（1 秒间隔）' : '轮询更新中（3 秒间隔）'}
+            {streaming ? '实时推送中（1 秒间隔）' : pollFallback ? '轮询更新中（3 秒间隔）' : '连接中…'}
           </span>
-          <span className="muted">· 显示 {filtered.length} / {connections.length} 条</span>
+          <span className="muted">· 匹配 {filtered.length} / {connections.length} 条</span>
+          {pageCount > 1 && (
+            <>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>上一页</button>
+              <span className="muted">{currentPage} / {pageCount}</span>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>下一页</button>
+            </>
+          )}
           <span className="muted">· 实时速率基于相邻快照计算</span>
         </div>
 
-        {connections.length === 0 ? (
+        {!snapshot && !poll.error ? (
+          <EmptyState title="正在获取连接…" />
+        ) : connections.length === 0 ? (
           <EmptyState
             icon={<Network size={24} />}
             title="当前没有活动连接"
@@ -552,7 +576,7 @@ export function ConnectionsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((item) => {
+                {visible.map((item) => {
                   const meta = item.metadata;
                   const host = meta.host || meta.destinationIP || '—';
                   const rate = rates[item.id];

@@ -2,6 +2,7 @@ package route
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,16 +24,24 @@ type ruleWindowBucket struct {
 }
 
 type ruleWindowStat struct {
-	initialized bool
-	lastHits    uint64
-	lastMisses  uint64
-	lastSeen    time.Time
-	buckets     [ruleWindowBucketCount]ruleWindowBucket
+	lastStamp int64
+	buckets   [ruleWindowBucketCount]ruleWindowBucket
+}
+
+// Keep the hot counters contiguous. Only rules that change need buckets.
+type ruleSample struct {
+	rule         C.RuleWrapper
+	key          string
+	hits, misses uint64
+	window       *ruleWindowStat
 }
 
 type ruleWindowTracker struct {
-	mu    sync.Mutex
-	stats map[string]*ruleWindowStat
+	mu         sync.Mutex
+	started    bool
+	generation uint64
+	samples    []ruleSample
+	stats      map[string]*ruleWindowStat
 }
 
 var (
@@ -53,82 +62,99 @@ func startRuleWindowTracker() {
 }
 
 func ruleWindowKey(index int, rule C.Rule) string {
-	return strconv.Itoa(index) + ":" + RW.RuleKey(rule)
+	key := RW.RuleKey(rule)
+	// Indexed wrappers already include the group and occurrence in their key.
+	if strings.HasPrefix(key, "v2:") {
+		return key
+	}
+	return strconv.Itoa(index) + ":" + key
 }
 
 func subRuleWindowKey(group string, index int, rule C.Rule) string {
-	return "sub:" + group + ":" + strconv.Itoa(index) + ":" + RW.RuleKey(rule)
+	key := ruleWindowKey(index, rule)
+	if strings.HasPrefix(key, "v2:") {
+		return key
+	}
+	return "sub:" + group + ":" + key
 }
 
-func (t *ruleWindowTracker) updateStat(key string, rule C.Rule, now time.Time, stamp int64, bucketIndex int) {
-	stat := t.stats[key]
-	if stat == nil {
-		stat = &ruleWindowStat{}
-		t.stats[key] = stat
+func (t *ruleWindowTracker) index(rules []C.Rule, groups map[string][]C.Rule, generation uint64) {
+	n := len(rules)
+	for _, items := range groups {
+		n += len(items)
 	}
-	var hits, misses uint64
-	if ruleWrapper, ok := rule.(C.RuleWrapper); ok {
-		hits = ruleWrapper.HitCount()
-		misses = ruleWrapper.MissCount()
-	}
-	if !stat.initialized {
-		// Avoid attributing cumulative counters from before tracking began
-		// into the first time window bucket.
-		stat.initialized = true
-		stat.lastHits = hits
-		stat.lastMisses = misses
-		stat.lastSeen = now
-		return
-	}
-	var deltaHits, deltaMisses uint64
-	if hits >= stat.lastHits {
-		deltaHits = hits - stat.lastHits
-	}
-	if misses >= stat.lastMisses {
-		deltaMisses = misses - stat.lastMisses
-	}
-	stat.lastHits = hits
-	stat.lastMisses = misses
-	stat.lastSeen = now
-	if deltaHits > 0 || deltaMisses > 0 {
-		bucket := &stat.buckets[bucketIndex]
-		if bucket.stamp != stamp {
-			bucket.stamp = stamp
-			bucket.hits = 0
-			bucket.misses = 0
+	t.samples = make([]ruleSample, 0, n)
+	t.stats = make(map[string]*ruleWindowStat)
+	t.generation = generation
+	add := func(group string, items []C.Rule) {
+		for i, rule := range items {
+			wrapper, ok := rule.(C.RuleWrapper)
+			if !ok {
+				continue
+			}
+			sample := ruleSample{rule: wrapper}
+			if group == "" {
+				sample.key = ruleWindowKey(i, rule)
+			} else {
+				sample.key = subRuleWindowKey(group, i, rule)
+			}
+			if !t.started {
+				// Do not attribute pre-existing totals to the first time window.
+				sample.hits, sample.misses = wrapper.HitCount(), wrapper.MissCount()
+			}
+			t.samples = append(t.samples, sample)
 		}
-		bucket.hits += deltaHits
-		bucket.misses += deltaMisses
 	}
+	add("", rules)
+	for name, items := range groups {
+		add(name, items)
+	}
+	t.started = true
 }
 
 func (t *ruleWindowTracker) sample() {
-	rules := tunnel.Rules()
-	subRules := tunnel.SubRules()
-	now := time.Now()
-	stamp := now.Unix() / ruleWindowBucketSeconds
-	bucketIndex := int(stamp % ruleWindowBucketCount)
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for index, rule := range rules {
-		t.updateStat(ruleWindowKey(index, rule), rule, now, stamp, bucketIndex)
+	rules, groups, generation := tunnel.RuleTables()
+	if t.samples == nil || t.generation != generation {
+		t.index(rules, groups, generation)
 	}
-	for group, items := range subRules {
-		for index, rule := range items {
-			t.updateStat(subRuleWindowKey(group, index, rule), rule, now, stamp, bucketIndex)
+	stamp := time.Now().Unix() / ruleWindowBucketSeconds
+	idx := stamp % ruleWindowBucketCount
+	for i := range t.samples {
+		s := &t.samples[i]
+		hits, misses := s.rule.HitCount(), s.rule.MissCount()
+		if hits == s.hits && misses == s.misses {
+			if s.window != nil && stamp-s.window.lastStamp >= ruleWindowBucketCount {
+				delete(t.stats, s.key)
+				s.window = nil
+			}
+			continue
 		}
-	}
-	for key, stat := range t.stats {
-		if now.Sub(stat.lastSeen) > 6*time.Minute {
-			delete(t.stats, key)
+		if s.window == nil {
+			s.window = &ruleWindowStat{}
+			t.stats[s.key] = s.window
 		}
+		s.window.lastStamp = stamp
+		bucket := &s.window.buckets[idx]
+		if bucket.stamp != stamp {
+			*bucket = ruleWindowBucket{stamp: stamp}
+		}
+		if hits > s.hits {
+			bucket.hits += hits - s.hits
+		}
+		if misses > s.misses {
+			bucket.misses += misses - s.misses
+		}
+		s.hits, s.misses = hits, misses
 	}
 }
 
 func (t *ruleWindowTracker) reset() {
 	t.mu.Lock()
-	t.stats = map[string]*ruleWindowStat{}
+	t.stats = nil
+	t.samples = nil
+	t.started = true // Reloaded or explicitly reset counters start at zero.
 	t.mu.Unlock()
 }
 

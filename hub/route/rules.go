@@ -74,7 +74,7 @@ func getRules(w http.ResponseWriter, r *http.Request) {
 		window = parsed
 	}
 
-	rawRules := tunnel.Rules()
+	rawRules, rawGroups, _ := tunnel.RuleTables()
 	rules := make([]Rule, 0, len(rawRules))
 	for index, rule := range rawRules {
 		item := Rule{
@@ -103,7 +103,7 @@ func getRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	subRuleGroups := make(map[string][]Rule)
-	for name, rawSubRules := range tunnel.SubRules() {
+	for name, rawSubRules := range rawGroups {
 		items := make([]Rule, 0, len(rawSubRules))
 		for index, rule := range rawSubRules {
 			item := Rule{
@@ -143,12 +143,13 @@ func getRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func resetRuleStats(w http.ResponseWriter, r *http.Request) {
-	for _, rule := range tunnel.Rules() {
+	rules, groups, _ := tunnel.RuleTables()
+	for _, rule := range rules {
 		if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
 			ruleWrapper.ResetStats()
 		}
 	}
-	for _, group := range tunnel.SubRules() {
+	for _, group := range groups {
 		for _, rule := range group {
 			if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
 				ruleWrapper.ResetStats()

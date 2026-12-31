@@ -808,12 +808,13 @@ var (
 
 func startTopStatsAggregator() {
 	topStatsOnce.Do(func() {
-		topStatsAcc.scan()
+		statistic.DefaultManager.SetCloseHandler(topStatsAcc.closed)
+		topStatsAcc.scan(statistic.DefaultManager)
 		go func() {
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
 			for range ticker.C {
-				topStatsAcc.scan()
+				topStatsAcc.scan(statistic.DefaultManager)
 			}
 		}()
 	})
@@ -832,57 +833,49 @@ func connectionChainDisplay(chain C.Chain) string {
 	return strings.Join(parts, " → ")
 }
 
-const (
-	maxTopStatsEntries         = 4096
-	maxRecentClosedForTopStats = 200
-)
+const maxTopStatsEntries = 4096
 
-func (a *topStatsAccumulator) scan() {
-	current := map[string]topStatsConnection{}
-	statistic.DefaultManager.Range(func(tracker statistic.Tracker) bool {
-		info := tracker.Info()
-		if info == nil {
-			return true
-		}
-		current[tracker.ID()] = topStatsConnection{
-			bytes: connBytes{up: info.UploadTotal.Load(), down: info.DownloadTotal.Load()},
-			meta:  info.Metadata,
-			chain: info.Chain,
+func (a *topStatsAccumulator) scan(manager *statistic.Manager) {
+	// Serialize a scan with final samples. Leave deletes the tracker first,
+	// so the final delta is always applied after its last active sample.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	manager.Range(func(tracker statistic.Tracker) bool {
+		if info := tracker.Info(); info != nil {
+			a.sample(info, false)
 		}
 		return true
 	})
-	// Connections closed since the previous scan have final byte counters in
-	// the recent closed history. Fold that tail delta in before dropping them.
-	a.mu.Lock()
-	prevIDs := make(map[string]struct{}, len(a.prev))
-	for id := range a.prev {
-		prevIDs[id] = struct{}{}
-	}
-	a.mu.Unlock()
-	for _, closed := range statistic.DefaultManager.RecentlyClosed(maxRecentClosedForTopStats) {
-		id := closed.UUID.String()
-		if _, active := current[id]; active {
-			continue
-		}
-		if _, tracked := prevIDs[id]; !tracked {
-			continue
-		}
-		if _, done := current[id]; done {
-			continue
-		}
-		meta := closed.Metadata
-		current[id] = topStatsConnection{
-			bytes: connBytes{up: closed.Upload, down: closed.Download},
-			meta:  &meta,
-			chain: closed.Chain,
-		}
-	}
-	a.aggregate(current)
+	pruneTopStatsMap(a.domains, maxTopStatsEntries)
+	pruneTopStatsMap(a.proxies, maxTopStatsEntries)
 }
 
-func (a *topStatsAccumulator) aggregate(current map[string]topStatsConnection) {
+func (a *topStatsAccumulator) closed(info *statistic.TrackerInfo) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.sample(info, true)
+	// Amortize pruning across bursts of short connections.
+	if len(a.domains) > maxTopStatsEntries+512 {
+		pruneTopStatsMap(a.domains, maxTopStatsEntries)
+	}
+	if len(a.proxies) > maxTopStatsEntries+512 {
+		pruneTopStatsMap(a.proxies, maxTopStatsEntries)
+	}
+}
+
+func (a *topStatsAccumulator) sample(info *statistic.TrackerInfo, final bool) {
+	id := info.UUID.String()
+	a.add(id, topStatsConnection{bytes: connBytes{up: info.UploadTotal.Load(), down: info.DownloadTotal.Load()}, meta: info.Metadata, chain: info.Chain})
+	if final {
+		delete(a.prev, id)
+		delete(a.counted, id)
+	}
+}
+
+func (a *topStatsAccumulator) add(id string, conn topStatsConnection) {
+	if a.prev == nil {
+		a.prev = map[string]connBytes{}
+	}
 	if a.domains == nil {
 		a.domains = map[string]*TopStat{}
 	}
@@ -892,76 +885,64 @@ func (a *topStatsAccumulator) aggregate(current map[string]topStatsConnection) {
 	if a.counted == nil {
 		a.counted = map[string]topStatsAttribution{}
 	}
-	nextCounted := make(map[string]topStatsAttribution, len(a.counted))
-	for id, conn := range current {
-		prev, existed := a.prev[id]
-		delta := connBytes{}
-		if !existed {
-			delta = conn.bytes
-		} else {
-			delta.up = conn.bytes.up - prev.up
-			delta.down = conn.bytes.down - prev.down
-			if delta.up < 0 {
-				delta.up = 0
-			}
-			if delta.down < 0 {
-				delta.down = 0
-			}
+	prev, existed := a.prev[id]
+	a.prev[id] = conn.bytes
+	delta := connBytes{}
+	if !existed {
+		delta = conn.bytes
+	} else {
+		delta.up = conn.bytes.up - prev.up
+		delta.down = conn.bytes.down - prev.down
+		if delta.up < 0 {
+			delta.up = 0
 		}
-		attribution := a.counted[id]
-		if delta.up == 0 && delta.down == 0 {
-			if attribution.domain != "" || attribution.proxy != "" {
-				nextCounted[id] = attribution
-			}
-			continue
+		if delta.down < 0 {
+			delta.down = 0
 		}
-		meta := conn.meta
-		domain := ""
-		if meta != nil {
-			domain = meta.Host
-			if domain == "" {
-				domain = meta.SniffHost
-			}
-			if domain == "" && meta.DstIP.IsValid() {
-				domain = meta.DstIP.String()
-			}
+	}
+	attribution := a.counted[id]
+	if delta.up == 0 && delta.down == 0 {
+		return
+	}
+	meta := conn.meta
+	domain := ""
+	if meta != nil {
+		domain = meta.Host
+		if domain == "" {
+			domain = meta.SniffHost
 		}
-		if domain != "" {
-			entry := a.domains[domain]
-			if entry == nil {
-				entry = &TopStat{Name: domain}
-				a.domains[domain] = entry
-			}
-			if attribution.domain != domain {
-				entry.Connections++
-				attribution.domain = domain
-			}
-			entry.Upload += delta.up
-			entry.Download += delta.down
-			entry.Total = entry.Upload + entry.Download
+		if domain == "" && meta.DstIP.IsValid() {
+			domain = meta.DstIP.String()
 		}
-		proxyChain := connectionChainDisplay(conn.chain)
-		entry := a.proxies[proxyChain]
+	}
+	if domain != "" {
+		entry := a.domains[domain]
 		if entry == nil {
-			entry = &TopStat{Name: proxyChain}
-			a.proxies[proxyChain] = entry
+			entry = &TopStat{Name: domain}
+			a.domains[domain] = entry
 		}
-		if attribution.proxy != proxyChain {
+		if attribution.domain != domain {
 			entry.Connections++
-			attribution.proxy = proxyChain
+			attribution.domain = domain
 		}
 		entry.Upload += delta.up
 		entry.Download += delta.down
 		entry.Total = entry.Upload + entry.Download
-		nextCounted[id] = attribution
 	}
-	a.counted = nextCounted
-	a.prev = make(map[string]connBytes, len(current))
-	for id, conn := range current {
-		a.prev[id] = conn.bytes
+	proxyChain := connectionChainDisplay(conn.chain)
+	entry := a.proxies[proxyChain]
+	if entry == nil {
+		entry = &TopStat{Name: proxyChain}
+		a.proxies[proxyChain] = entry
 	}
-	pruneTopStatsMap(a.domains, maxTopStatsEntries)
-	pruneTopStatsMap(a.proxies, maxTopStatsEntries)
+	if attribution.proxy != proxyChain {
+		entry.Connections++
+		attribution.proxy = proxyChain
+	}
+	entry.Upload += delta.up
+	entry.Download += delta.down
+	entry.Total = entry.Upload + entry.Download
+	a.counted[id] = attribution
 }
 
 func pruneTopStatsMap(stats map[string]*TopStat, max int) {

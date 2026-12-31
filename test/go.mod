@@ -2,6 +2,12 @@ module mihomo-test
 
 go 1.20
 
+// See third_party/restls-client-go/PATCH.md for the duplex logging fix.
+replace github.com/metacubex/restls-client-go v0.1.9 => ../third_party/restls-client-go
+
+// Keep queued payloads valid after smux writes time out or close.
+replace github.com/metacubex/smux v0.0.0-20260105030934-d0c8756d3141 => ../third_party/smux
+
 require (
 	github.com/docker/docker v20.10.21+incompatible
 	github.com/docker/go-connections v0.4.0

@@ -2,6 +2,12 @@ module github.com/metacubex/mihomo
 
 go 1.20
 
+// See third_party/restls-client-go/PATCH.md for the duplex logging fix.
+replace github.com/metacubex/restls-client-go v0.1.9 => ./third_party/restls-client-go
+
+// Keep queued payloads valid after smux writes time out or close.
+replace github.com/metacubex/smux v0.0.0-20260105030934-d0c8756d3141 => ./third_party/smux
+
 require (
 	github.com/bahlo/generic-list-go v0.2.0
 	github.com/coreos/go-iptables v0.8.0

@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	N "github.com/metacubex/mihomo/common/net"
 
+	"github.com/gobwas/ws"
 	"github.com/metacubex/chi"
 	"github.com/metacubex/http"
 )
@@ -113,8 +115,8 @@ func wsUpgrade(r *http.Request, w http.ResponseWriter) (conn net.Conn, rw *bufio
 		return nil, nil, err
 	}
 
-	// Clear deadlines set by server.
-	conn.SetDeadline(time.Time{})
+	// Bound the upgrade before handing the connection to the stream.
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
 
 	rw.Writer.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
 	header := http.Header{}
@@ -124,6 +126,11 @@ func wsUpgrade(r *http.Request, w http.ResponseWriter) (conn net.Conn, rw *bufio
 	header.Write(rw.Writer)
 	rw.Writer.WriteString("\r\n")
 	err = rw.Writer.Flush()
+	if err != nil {
+		_ = conn.Close()
+	} else {
+		_ = conn.SetDeadline(time.Time{})
+	}
 
 	return conn, rw, err
 }
@@ -162,14 +169,81 @@ func wsWriteServerMessage(w io.Writer, op byte, p []byte) error {
 	return err
 }
 
-// wsWriteServerText is the same as wsWriteServerMessage with ws.OpText.
-func wsWriteServerText(w io.Writer, p []byte) error {
-	const opText = 0x1
-	return wsWriteServerMessage(w, opText, p)
+func (s *streamSocket) writeText(p []byte) error {
+	return s.send(ws.OpText, p)
 }
 
 // wsWriteServerBinary is the same as wsWriteServerMessage with ws.OpBinary.
 func wsWriteServerBinary(w io.Writer, p []byte) error {
 	const opBinary = 0x2
 	return wsWriteServerMessage(w, opBinary, p)
+}
+
+// Hijacked sockets have no HTTP cancellation signal. Watch the peer even
+// when a stream (especially a filtered log subscription) has no data.
+type streamSocket struct {
+	net.Conn
+	mu   sync.Mutex
+	done chan struct{}
+}
+
+func openStream(r *http.Request, w http.ResponseWriter) (*streamSocket, error) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return nil, nil
+	}
+	conn, rw, err := wsUpgrade(r, w)
+	if err != nil {
+		return nil, err
+	}
+	s := &streamSocket{Conn: conn, done: make(chan struct{})}
+	go s.watch(rw.Reader)
+	return s, nil
+}
+
+func (s *streamSocket) watch(r io.Reader) {
+	defer close(s.done)
+	defer s.Close()
+	for {
+		h, err := ws.ReadHeader(r)
+		if err != nil || ws.CheckHeader(h, ws.StateServerSide) != nil {
+			return
+		}
+		if !h.OpCode.IsControl() {
+			if _, err := io.CopyN(io.Discard, r, h.Length); err != nil {
+				return
+			}
+			continue
+		}
+		var payload [125]byte
+		b := payload[:h.Length]
+		if _, err := io.ReadFull(r, b); err != nil {
+			return
+		}
+		ws.Cipher(b, h.Mask, 0)
+		switch h.OpCode {
+		case ws.OpClose:
+			_ = s.send(ws.OpClose, b)
+			return
+		case ws.OpPing:
+			if s.send(ws.OpPong, b) != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *streamSocket) send(op ws.OpCode, p []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	return wsWriteServerMessage(s.Conn, byte(op), p)
+}
+
+func (s *streamSocket) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
 }

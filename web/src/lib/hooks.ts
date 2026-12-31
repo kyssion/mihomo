@@ -36,7 +36,7 @@ export interface PollState<T> {
 
 export function usePoll<T>(
   fetcher: () => Promise<T>,
-  intervalMs?: number | null,
+  intervalMs?: number | null | false,
   deps: unknown[] = [],
 ): PollState<T> {
   const [data, setData] = useState<T | undefined>(undefined);
@@ -50,6 +50,12 @@ export function usePoll<T>(
   const depsKey = JSON.stringify(deps);
 
   useEffect(() => {
+    if (intervalMs === false) {
+      triggerRef.current = () => {};
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     let cancelled = false;
     let running = false;
     let queued = false;

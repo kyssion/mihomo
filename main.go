@@ -294,13 +294,11 @@ func main() {
 		case <-termSign:
 			return
 		case <-hupSign:
-			svc, data, reloadErr := manager.Reload()
+			svc, _, reloadErr := manager.ReloadAndApply(func(data []byte, svc *config.ServiceConfig) error {
+				return hub.ParseWithService(data, svc, options...)
+			})
 			if reloadErr != nil {
 				log.Errorln("Reload config error: %s", reloadErr.Error())
-				continue
-			}
-			if err := hub.ParseWithService(data, svc, options...); err != nil {
-				log.Errorln("Parse config error: %s", err.Error())
 				continue
 			}
 			if err := executor.SetProxyEnabled(svc.ProxyEnabled); err != nil {

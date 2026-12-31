@@ -103,7 +103,7 @@ func NewNaive(option NaiveOption) (*Naive, error) {
 		RootCAs:             roots,
 		Dialer:              base.dialer,
 		Resolve: func(ctx context.Context, host string) (netip.Addr, error) {
-			return resolveIPWithResolver(ctx, host, prefer, resolver.ProxyServerHostResolver)
+			return resolveIPWithResolver(ctx, host, prefer, resolver.Current().ProxyServerHostResolver)
 		},
 	}
 	if echConfig != nil {

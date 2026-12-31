@@ -20,7 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { api, withPreview, downloadFile } from '../lib/api';
+import { api, ApiError, withPreview, downloadFile } from '../lib/api';
 import { useNow, usePoll, useWebSocket } from '../lib/hooks';
 import {
   classNames,
@@ -47,7 +47,6 @@ import type {
   TopStats,
   TrafficData,
   TrafficHistoryResponse,
-  TrackerInfo,
 } from '../types';
 
 type TrafficRange = '60' | '300' | '1800' | '3600';
@@ -157,7 +156,18 @@ export function OverviewPage() {
     useCallback((data) => setMemory(data), []),
   );
 
-  const connections = usePoll(() => api.get<ConnectionsSnapshot>('/connections'), 3000);
+  const connections = usePoll(async () => {
+    try {
+      return await api.get<ConnectionsSnapshot & { connectionCount: number }>('/connections/summary');
+    } catch (err) {
+      // Keep separately deployed consoles usable with an older core.
+      if (!(err instanceof ApiError) || err.status !== 404) throw err;
+      const snapshot = await api.get<ConnectionsSnapshot>('/connections');
+      const list = snapshot.connections ?? [];
+      const recent = list.sort((a, b) => Date.parse(b.start) - Date.parse(a.start)).slice(0, 6);
+      return { ...snapshot, connectionCount: list.length, connections: recent };
+    }
+  }, 3000);
   const proxyControl = usePoll<ProxyControlStatus>(() => api.get<ProxyControlStatus>('/configs/proxy'), 3000);
   const summaryPoll = usePoll<ConfigSummary>(() => api.get<ConfigSummary>('/configs/summary'), 15000);
   const healthPoll = usePoll<HealthReport>(() => api.get<HealthReport>('/configs/health'), 15000);
@@ -170,13 +180,8 @@ export function OverviewPage() {
   const healthWarnings = health?.warnings ?? [];
 
   const snapshot = connections.data;
-  const connectionCount = snapshot?.connections?.length ?? 0;
-  const recentConnections = useMemo<TrackerInfo[]>(() => {
-    const list = snapshot?.connections ?? [];
-    return [...list]
-      .sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime())
-      .slice(0, 6);
-  }, [snapshot]);
+  const connectionCount = snapshot?.connectionCount ?? 0;
+  const recentConnections = snapshot?.connections ?? [];
 
   const applyPatch = async (patch: Record<string, unknown>, message: string) => {
     setBusy(Object.keys(patch).join(','));

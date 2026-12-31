@@ -73,7 +73,7 @@ func TestGetTrafficHistoryValidation(t *testing.T) {
 func TestRuleWindowTracker(t *testing.T) {
 	tracker := &ruleWindowTracker{stats: map[string]*ruleWindowStat{}}
 	nowStamp := time.Now().Unix() / ruleWindowBucketSeconds
-	stat := &ruleWindowStat{initialized: true}
+	stat := &ruleWindowStat{}
 	add := func(stamp, hits, misses uint64) {
 		idx := int(stamp % ruleWindowBucketCount)
 		stat.buckets[idx] = ruleWindowBucket{stamp: int64(stamp), hits: hits, misses: misses}

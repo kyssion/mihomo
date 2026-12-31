@@ -57,13 +57,20 @@ type Manager struct {
 	pid           int32
 	memory        atomic.Uint64
 
-	closedMu sync.Mutex
-	closed   []ClosedConnection
+	closedMu   sync.Mutex
+	closed     []ClosedConnection
+	closedNext int
+	closedIDs  map[uuid.UUID]struct{}
+	onClose    atomic.TypedValue[func(*TrackerInfo)]
 }
 
 func (m *Manager) Join(c Tracker) {
 	m.connections.Store(c.ID(), c)
 }
+
+// SetCloseHandler installs the final counter consumer. It runs outside
+// closedMu and does not depend on the size of the UI history.
+func (m *Manager) SetCloseHandler(fn func(*TrackerInfo)) { m.onClose.Store(fn) }
 
 func (m *Manager) Leave(c Tracker) {
 	m.connections.Delete(c.ID())
@@ -86,18 +93,25 @@ func (m *Manager) Leave(c Tracker) {
 		closed.Metadata = *info.Metadata
 	}
 	m.closedMu.Lock()
-	defer m.closedMu.Unlock()
-	// Some connections can have Close called more than once (for example when
-	// the peer closes while a manual close is in flight); keep only the first
-	// snapshot per connection ID.
-	for i := range m.closed {
-		if m.closed[i].UUID == closed.UUID {
-			return
-		}
+	if m.closedIDs == nil {
+		m.closedIDs = make(map[uuid.UUID]struct{}, maxRecentClosedConnections)
+		m.closed = make([]ClosedConnection, 0, maxRecentClosedConnections)
 	}
-	m.closed = append(m.closed, closed)
-	if len(m.closed) > maxRecentClosedConnections {
-		m.closed = append([]ClosedConnection(nil), m.closed[len(m.closed)-maxRecentClosedConnections:]...)
+	if _, exists := m.closedIDs[closed.UUID]; exists {
+		m.closedMu.Unlock()
+		return
+	}
+	if len(m.closed) < maxRecentClosedConnections {
+		m.closed = append(m.closed, closed)
+	} else {
+		delete(m.closedIDs, m.closed[m.closedNext].UUID)
+		m.closed[m.closedNext] = closed
+	}
+	m.closedIDs[closed.UUID] = struct{}{}
+	m.closedNext = (m.closedNext + 1) % maxRecentClosedConnections
+	m.closedMu.Unlock()
+	if fn := m.onClose.Load(); fn != nil {
+		fn(info)
 	}
 }
 
@@ -116,8 +130,8 @@ func (m *Manager) RecentlyClosed(limit int) []ClosedConnection {
 		count = limit
 	}
 	result := make([]ClosedConnection, 0, count)
-	for i := len(m.closed) - 1; i >= 0 && len(result) < count; i-- {
-		result = append(result, m.closed[i])
+	for i := 1; i <= count; i++ {
+		result = append(result, m.closed[(m.closedNext+maxRecentClosedConnections-i)%maxRecentClosedConnections])
 	}
 	return result
 }
@@ -160,11 +174,19 @@ func (m *Manager) Memory() uint64 {
 
 func (m *Manager) Snapshot() *Snapshot {
 	var connections []*TrackerInfo
+	if n := m.connections.Size(); n > 0 {
+		connections = make([]*TrackerInfo, 0, n)
+	}
 	m.Range(func(c Tracker) bool {
 		connections = append(connections, c.Info())
 		return true
 	})
-	return &Snapshot{
+	snapshot := m.snapshotWith(connections)
+	return &snapshot
+}
+
+func (m *Manager) snapshotWith(connections []*TrackerInfo) Snapshot {
+	return Snapshot{
 		UploadTotal:   m.uploadTotal.Load(),
 		DownloadTotal: m.downloadTotal.Load(),
 		Connections:   connections,

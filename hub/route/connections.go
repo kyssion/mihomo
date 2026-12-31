@@ -17,6 +17,9 @@ func connectionRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", getConnections)
 	r.Get("/history", getConnectionHistory)
+	r.Get("/summary", func(w http.ResponseWriter, r *http.Request) {
+		render.JSON(w, r, statistic.DefaultManager.Summary())
+	})
 	r.Delete("/", closeAllConnections)
 	r.Delete("/{id}", closeConnection)
 	return r
@@ -50,26 +53,38 @@ func getConnections(w http.ResponseWriter, r *http.Request) {
 		}
 		interval = t
 	}
-	if !(r.Header.Get("Upgrade") == "websocket") {
+	conn, err := openStream(r, w)
+	if err != nil {
+		return
+	}
+	if conn == nil {
 		snapshot := statistic.DefaultManager.Snapshot()
 		render.JSON(w, r, snapshot)
 		return
 	}
 
-	conn, _, err := wsUpgrade(r, w)
-	if err != nil {
-		return
-	}
-
+	defer conn.Close()
+	delta := r.URL.Query().Get("delta") == "true"
+	var stream statistic.ConnectionStream
 	buf := &bytes.Buffer{}
 	sendSnapshot := func() error {
 		buf.Reset()
-		snapshot := statistic.DefaultManager.Snapshot()
-		if err := json.NewEncoder(buf).Encode(snapshot); err != nil {
+		var frame any
+		if delta {
+			frame = stream.Next(statistic.DefaultManager)
+		} else {
+			frame = statistic.DefaultManager.Snapshot()
+		}
+		if err := json.NewEncoder(buf).Encode(frame); err != nil {
 			return err
 		}
 
-		return wsWriteServerText(conn, buf.Bytes())
+		err := conn.writeText(buf.Bytes())
+		// Avoid pinning a full snapshot buffer for the lifetime of a delta stream.
+		if first, ok := frame.(*statistic.ConnectionFrame); ok && !first.Delta {
+			buf = &bytes.Buffer{}
+		}
+		return err
 	}
 
 	if err := sendSnapshot(); err != nil {
@@ -78,7 +93,14 @@ func getConnections(w http.ResponseWriter, r *http.Request) {
 
 	tick := time.NewTicker(time.Millisecond * time.Duration(interval))
 	defer tick.Stop()
-	for range tick.C {
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-conn.Done():
+			return
+		case <-tick.C:
+		}
 		if err := sendSnapshot(); err != nil {
 			break
 		}

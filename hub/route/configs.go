@@ -925,7 +925,10 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		executor.ApplyConfig(cfg, force)
+		if err := executor.ApplyConfig(cfg, force); err != nil {
+			return err
+		}
+		ResetRuleWindowStats()
 		return nil
 	}
 	id := r.URL.Query().Get("preview")

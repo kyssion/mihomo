@@ -1168,6 +1168,7 @@ func parseHosts(cfg *RawConfig) (*trie.DomainTrie[resolver.HostValue], error) {
 	}
 
 	if len(cfg.Hosts) != 0 {
+		var targets []string
 		for domain, anyValue := range cfg.Hosts {
 			hosts, err := utils.ToStringSlice(anyValue)
 			if err != nil {
@@ -1189,17 +1190,24 @@ func parseHosts(cfg *RawConfig) (*trie.DomainTrie[resolver.HostValue], error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s is not a valid value", anyValue)
 			}
-			if value.IsDomain {
-				node := tree.Search(value.Domain)
-				for node != nil && node.Data().IsDomain {
-					if node.Data().Domain == domain {
-						return nil, fmt.Errorf("%s, there is a cycle in domain name mapping", domain)
-					}
-					node = tree.Search(node.Data().Domain)
-				}
-			}
 			if err := tree.Insert(domain, value); err != nil {
 				log.Warnln("skip invalid hosts entry: %s", err)
+			} else if value.IsDomain {
+				targets = append(targets, value.Domain)
+			}
+		}
+		// Resolve against the completed trie so wildcard aliases, case
+		// folding and self edges use exactly the lookup semantics of DNS.
+		visited := make(map[*trie.Node[resolver.HostValue]]int)
+		for i, target := range targets {
+			for n := tree.Search(target); n != nil && n.Data().IsDomain; n = tree.Search(n.Data().Domain) {
+				if mark := visited[n]; mark != 0 {
+					if mark == i+1 {
+						return nil, fmt.Errorf("%s, there is a cycle in domain name mapping", target)
+					}
+					break
+				}
+				visited[n] = i + 1
 			}
 		}
 	}

@@ -454,3 +454,42 @@ func TestManagerExplicitPathOutsideHome(t *testing.T) {
 		t.Fatalf("explicit mode should not create service.yaml, got %v", err)
 	}
 }
+
+func TestReloadApplyFailurePreservesSource(t *testing.T) {
+	home := t.TempDir()
+	defer C.SetHomeDir(C.Path.HomeDir())
+	C.SetHomeDir(home)
+	path := filepath.Join(home, "clash-config.yaml")
+	if err := os.WriteFile(path, []byte(localYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{HomeDir: home, DefaultLocalPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	if _, err = m.ResolveActive(); err != nil {
+		t.Fatal(err)
+	}
+	old := m.Service()
+	next, err := m.CloneService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Secret = "changed"
+	if err = config.SaveServiceConfig(m.servicePath, next); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("mode: direct\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = m.ReloadAndApply(func(data []byte, svc *config.ServiceConfig) error {
+		if svc.Secret != "changed" || string(data) != "mode: direct\n" {
+			t.Fatal("wrong candidate")
+		}
+		return os.ErrPermission
+	})
+	if err != os.ErrPermission || m.Service() != old || string(m.lastBytes) != localYAML {
+		t.Fatalf("failed reload replaced running configuration: %v", err)
+	}
+}

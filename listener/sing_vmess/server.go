@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/inbound"
@@ -34,13 +35,13 @@ import (
 )
 
 type Listener struct {
-	closed    bool
+	closed    atomic.Bool
 	config    LC.VmessServer
 	listeners []net.Listener
 	service   *vmess.Service[string]
 }
 
-var _listener *Listener
+var defaultListener atomic.Pointer[Listener]
 
 func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, additions ...inbound.Addition) (sl *Listener, err error) {
 	if len(additions) == 0 {
@@ -49,7 +50,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			inbound.WithSpecialRules(""),
 		}
 		defer func() {
-			_listener = sl
+			defaultListener.Store(sl)
 		}()
 	}
 	h, err := sing.NewListenerHandler(sing.ListenerConfig{
@@ -90,7 +91,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 		return nil, err
 	}
 
-	sl = &Listener{false, config, nil, service}
+	sl = &Listener{config: config, service: service}
 
 	httpServer := http.Server{
 		IdleTimeout: 30 * time.Second,
@@ -294,7 +295,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			for {
 				c, err := l.Accept()
 				if err != nil {
-					if sl.closed {
+					if sl.closed.Load() {
 						break
 					}
 					continue
@@ -309,7 +310,8 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 }
 
 func (l *Listener) Close() error {
-	l.closed = true
+	l.closed.Store(true)
+	defaultListener.CompareAndSwap(l, nil)
 	var retErr error
 	for _, lis := range l.listeners {
 		err := lis.Close()
@@ -348,8 +350,8 @@ func (l *Listener) HandleConn(conn net.Conn, tunnel C.Tunnel, additions ...inbou
 }
 
 func HandleVmess(conn net.Conn, tunnel C.Tunnel, additions ...inbound.Addition) bool {
-	if _listener != nil && _listener.service != nil {
-		go _listener.HandleConn(conn, tunnel, additions...)
+	if current := defaultListener.Load(); current != nil && !current.closed.Load() && current.service != nil {
+		go current.HandleConn(conn, tunnel, additions...)
 		return true
 	}
 	return false

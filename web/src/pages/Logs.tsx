@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Pause, Play, RefreshCw, ScrollText, Search, Trash2 } from 'lucide-react';
+import { PendingLogs } from '../lib/streams';
 import { useWebSocket } from '../lib/hooks';
 import { classNames, formatTime, LOG_LEVEL_LABELS } from '../lib/format';
 import { Badge, Card, EmptyState } from '../components/ui';
@@ -20,12 +21,8 @@ export function LogsPage() {
   const [search, setSearch] = useState('');
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
-  const autoScrollRef = useRef(autoScroll);
-  autoScrollRef.current = autoScroll;
   const containerRef = useRef<HTMLDivElement>(null);
-  const pendingLogsRef = useRef<LogEntry[]>([]);
+  const [pending] = useState(() => new PendingLogs<LogEntry>(MAX_LOGS));
 
   const onData = useCallback((entry: StructuredLogEntry) => {
     const rawLevel = entry.level ?? 'info';
@@ -37,31 +34,24 @@ export function LogsPage() {
       timeText: entry.time,
       fields: entry.fields,
     };
-    if (pausedRef.current) {
-      pendingLogsRef.current.push(item);
-      if (pendingLogsRef.current.length > MAX_LOGS) {
-        pendingLogsRef.current.splice(0, pendingLogsRef.current.length - MAX_LOGS);
-      }
-      return;
-    }
-    setLogs((prev) => {
-      const next = [...prev, item];
-      if (next.length > MAX_LOGS) next.splice(0, next.length - MAX_LOGS);
-      return next;
-    });
-  }, []);
+    pending.push(item);
+  }, [pending]);
+
+  const clearLogs = useCallback(() => {
+    pending.clear();
+    setLogs([]);
+  }, [pending]);
 
   useEffect(() => {
     if (paused) return;
-    const pending = pendingLogsRef.current;
-    if (pending.length === 0) return;
-    pendingLogsRef.current = [];
-    setLogs((prev) => {
-      const next = [...prev, ...pending];
-      if (next.length > MAX_LOGS) next.splice(0, next.length - MAX_LOGS);
-      return next;
-    });
-  }, [paused]);
+    const flush = () => {
+      const batch = pending.drain();
+      if (batch.length) setLogs((prev) => prev.slice(Math.max(0, prev.length + batch.length - MAX_LOGS)).concat(batch));
+    };
+    flush();
+    const timer = window.setInterval(flush, 100);
+    return () => window.clearInterval(timer);
+  }, [paused, pending]);
 
   // The backend filters by level before sending logs; reconnect when level changes.
   const status = useWebSocket<StructuredLogEntry>(
@@ -69,9 +59,7 @@ export function LogsPage() {
     onData,
   );
 
-  useEffect(() => {
-    setLogs([]);
-  }, [level]);
+  useEffect(clearLogs, [clearLogs, level]);
 
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -144,7 +132,7 @@ export function LogsPage() {
             <Download size={15} />
             导出
           </button>
-          <button type="button" className="btn btn-secondary" onClick={() => setLogs([])} disabled={logs.length === 0}>
+          <button type="button" className="btn btn-secondary" onClick={clearLogs}>
             <Trash2 size={15} />
             清空
           </button>

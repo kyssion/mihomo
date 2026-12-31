@@ -38,6 +38,7 @@ type tcpTracker struct {
 	*TrackerInfo
 	manager *Manager
 
+	left          atomic.Bool
 	pushToManager bool `json:"-"`
 }
 
@@ -108,7 +109,9 @@ func (tt *tcpTracker) UnwrapWriter() (io.Writer, []N.CountFunc) {
 }
 
 func (tt *tcpTracker) Close() error {
-	tt.manager.Leave(tt)
+	if !tt.left.Swap(true) {
+		tt.manager.Leave(tt)
+	}
 	return tt.Conn.Close()
 }
 
@@ -158,6 +161,7 @@ type udpTracker struct {
 	*TrackerInfo
 	manager *Manager
 
+	left          atomic.Bool
 	pushToManager bool `json:"-"`
 }
 
@@ -200,7 +204,9 @@ func (ut *udpTracker) WriteTo(b []byte, addr net.Addr) (int, error) {
 }
 
 func (ut *udpTracker) Close() error {
-	ut.manager.Leave(ut)
+	if !ut.left.Swap(true) {
+		ut.manager.Leave(ut)
+	}
 	return ut.PacketConn.Close()
 }
 

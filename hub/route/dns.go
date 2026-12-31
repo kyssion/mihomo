@@ -41,7 +41,7 @@ func currentRawDNS() config.RawDNS {
 func getDNSStatus(w http.ResponseWriter, r *http.Request) {
 	rawDNS := currentRawDNS()
 	render.JSON(w, r, render.M{
-		"running":                         resolver.DefaultResolver != nil,
+		"running":                         resolver.Current().DefaultResolver != nil,
 		"enable":                          rawDNS.Enable,
 		"listen":                          rawDNS.Listen,
 		"enhanced-mode":                   rawDNS.EnhancedMode.String(),
@@ -78,7 +78,7 @@ func getDNSStatus(w http.ResponseWriter, r *http.Request) {
 func listFakeIP(w http.ResponseWriter, r *http.Request) {
 	var entries []cachefile.FakeIPEntry
 	loadedFromRuntime := false
-	if resolver.DefaultHostMapper != nil {
+	if resolver.Current().DefaultHostMapper != nil {
 		if runtimeEntries := mihomoDNS.ListFakeIP(); runtimeEntries != nil {
 			loadedFromRuntime = true
 			for _, entry := range runtimeEntries {
@@ -142,7 +142,8 @@ func queryDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if resolver.DefaultResolver == nil {
+	active := resolver.Current().DefaultResolver
+	if active == nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError("DNS section is disabled"))
 		return
@@ -153,7 +154,7 @@ func queryDNS(w http.ResponseWriter, r *http.Request) {
 
 	msg := dns.Msg{}
 	msg.SetQuestion(dns.Fqdn(name), qType)
-	resp, err := resolver.DefaultResolver.ExchangeContext(ctx, &msg)
+	resp, err := active.ExchangeContext(ctx, &msg)
 	if err != nil {
 		render.Status(r, http.StatusInternalServerError)
 		render.JSON(w, r, newError(err.Error()))

@@ -34,12 +34,8 @@ func TestTopStatsCountsConnectionAfterInitialZeroBytes(t *testing.T) {
 		counted: map[string]topStatsAttribution{},
 	}
 	id := "connection-1"
-	acc.aggregate(map[string]topStatsConnection{
-		id: {bytes: connBytes{up: 0, down: 0}, meta: meta, chain: chain},
-	})
-	acc.aggregate(map[string]topStatsConnection{
-		id: {bytes: connBytes{up: 100, down: 200}, meta: meta, chain: chain},
-	})
+	acc.add(id, topStatsConnection{bytes: connBytes{up: 0, down: 0}, meta: meta, chain: chain})
+	acc.add(id, topStatsConnection{bytes: connBytes{up: 100, down: 200}, meta: meta, chain: chain})
 	domain := acc.domains["example.com"]
 	proxy := acc.proxies["DIRECT"]
 	if domain == nil || proxy == nil {
@@ -51,9 +47,7 @@ func TestTopStatsCountsConnectionAfterInitialZeroBytes(t *testing.T) {
 	if proxy.Connections != 1 || proxy.Upload != 100 || proxy.Download != 200 || proxy.Total != 300 {
 		t.Fatalf("unexpected proxy stats after first traffic: %+v", proxy)
 	}
-	acc.aggregate(map[string]topStatsConnection{
-		id: {bytes: connBytes{up: 300, down: 400}, meta: meta, chain: chain},
-	})
+	acc.add(id, topStatsConnection{bytes: connBytes{up: 300, down: 400}, meta: meta, chain: chain})
 	if domain.Connections != 1 || domain.Upload != 300 || domain.Download != 400 || domain.Total != 700 {
 		t.Fatalf("connection count should not increment on subsequent samples: %+v", domain)
 	}

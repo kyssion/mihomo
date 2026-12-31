@@ -514,7 +514,7 @@ func validateResolvedConfig(data []byte, svc *config.ServiceConfig) error {
 
 // ResolveActive returns the startup Clash YAML bytes for the active source.
 func (m *Manager) ResolveActive() ([]byte, error) {
-	return m.resolveActive(false)
+	return m.resolveActive(m.Service(), false, nil)
 }
 
 // ResolveStartup avoids polling a remote subscription while the proxy is off.
@@ -527,7 +527,7 @@ func (m *Manager) ResolveStartup() ([]byte, error) {
 		return m.ResolveActive()
 	}
 	finish := geodata.DeferStartupDownloads()
-	data, err := m.resolveActive(pausedRemote)
+	data, err := m.resolveActive(svc, pausedRemote, nil)
 	deferred := finish()
 	if err != nil && deferred {
 		// Keep the manager reachable. Never persist the placeholder or
@@ -546,12 +546,22 @@ func (m *Manager) ResolveStartup() ([]byte, error) {
 	return data, err
 }
 
-func (m *Manager) resolveActive(offline bool) ([]byte, error) {
+func (m *Manager) resolveActive(svc *config.ServiceConfig, offline bool, apply Applier) ([]byte, error) {
+	// Applying a valid candidate can still fail (for example on bind). Never
+	// fall back to a different source or publish its cache on an apply error.
+	accept := func(data []byte) error {
+		if apply != nil {
+			return apply(data, svc)
+		}
+		return nil
+	}
 	if m.explicit {
-		svc := m.Service()
 		if len(m.explicitBytes) > 0 {
 			if err := validateResolvedConfig(m.explicitBytes, svc); err != nil {
 				return nil, err
+			}
+			if applyErr := accept(m.explicitBytes); applyErr != nil {
+				return nil, applyErr
 			}
 			m.setCurrentSource("local")
 			m.rememberResolved(m.explicitBytes, svc)
@@ -565,15 +575,15 @@ func (m *Manager) resolveActive(offline bool) ([]byte, error) {
 			if err := validateResolvedConfig(data, svc); err != nil {
 				return nil, err
 			}
+			if applyErr := accept(data); applyErr != nil {
+				return nil, applyErr
+			}
 			m.setCurrentSource("local")
 			m.rememberResolved(data, svc)
 			return data, nil
 		}
 	}
 
-	m.mu.RLock()
-	svc := m.service
-	m.mu.RUnlock()
 	if svc == nil {
 		return nil, errors.New("service config is not initialized")
 	}
@@ -592,6 +602,9 @@ func (m *Manager) resolveActive(offline bool) ([]byte, error) {
 		if err := validateResolvedConfig(data, svc); err != nil {
 			m.setError(src.Name, err.Error())
 			return nil, err
+		}
+		if applyErr := accept(data); applyErr != nil {
+			return nil, applyErr
 		}
 		_ = configsource.WriteSourceState(m.homeDir, src.Name, data)
 		m.clearError(src.Name)
@@ -612,6 +625,9 @@ func (m *Manager) resolveActive(offline bool) ([]byte, error) {
 				err = valErr
 				m.setError(src.Name, err.Error())
 			} else {
+				if applyErr := accept(res.Data); applyErr != nil {
+					return nil, applyErr
+				}
 				if writeErr := configsource.WriteRemoteCache(m.homeDir, src.Name, res.Data, res.Meta); writeErr != nil {
 					log.Warnln("[ConfigSource] cache %q failed: %s", src.Name, writeErr.Error())
 				}
@@ -624,6 +640,9 @@ func (m *Manager) resolveActive(offline bool) ([]byte, error) {
 		// fetch failed or fetched invalid config: fall back to last cached snapshot
 		if data, _, cacheErr := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL); cacheErr == nil {
 			if valErr := validateResolvedConfig(data, svc); valErr == nil {
+				if applyErr := accept(data); applyErr != nil {
+					return nil, applyErr
+				}
 				if !offline {
 					log.Warnln("[ConfigSource] fetch %s failed (%s), using cached snapshot", configsource.MaskURL(src.URL), err.Error())
 					m.setError(src.Name, err.Error())
@@ -651,6 +670,9 @@ func (m *Manager) resolveActive(offline bool) ([]byte, error) {
 		if valErr := validateResolvedConfig(data, svc); valErr != nil {
 			m.setError(src.Name, valErr.Error())
 			return nil, fmt.Errorf("remote source failed (%v) and local fallback is invalid: %w", err, valErr)
+		}
+		if applyErr := accept(data); applyErr != nil {
+			return nil, applyErr
 		}
 		// The fallback is a real local file, not the remote cache snapshot.
 		m.setFromCache(src.Name, false)
@@ -689,49 +711,45 @@ func localSourceName(src *config.ConfigSource) string {
 // Reload reloads service.yaml from disk (if present) and resolves the active
 // config source.
 func (m *Manager) Reload() (*config.ServiceConfig, []byte, error) {
+	return m.ReloadAndApply(nil)
+}
+
+// ReloadAndApply serializes a full SIGHUP reload with API changes and refresh
+// jobs. Keep the running service and resolved source on an application error.
+func (m *Manager) ReloadAndApply(apply Applier) (*config.ServiceConfig, []byte, error) {
 	m.serviceMu.Lock()
 	defer m.serviceMu.Unlock()
 
-	m.mu.RLock()
-	oldService := m.service
-	oldFromFile := m.serviceFromFile
-	m.mu.RUnlock()
-
-	updated := false
+	svc := m.Service()
+	fromDisk := false
 	if data, err := os.ReadFile(m.servicePath); err == nil {
 		if err := config.ValidateServiceConfigYAML(data); err != nil {
 			return nil, nil, fmt.Errorf("decode service config: %w", err)
 		}
-		svc := config.DefaultServiceConfig()
+		svc = config.DefaultServiceConfig()
 		if err := yaml.Unmarshal(data, svc); err != nil {
 			return nil, nil, fmt.Errorf("decode service config: %w", err)
 		}
 		if err := svc.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
 			return nil, nil, err
 		}
-		m.mu.Lock()
-		m.service = svc
-		m.serviceFromFile = true
-		m.mu.Unlock()
-		updated = true
+		fromDisk = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
 	}
 
 	m.applyMu.Lock()
-	// SIGHUP is an explicit reload; it may resolve missing resources.
-	data, err := m.ResolveActive()
+	data, err := m.resolveActive(svc, false, apply)
+	if err == nil && fromDisk {
+		m.mu.Lock()
+		m.service = svc
+		m.serviceFromFile = true
+		m.mu.Unlock()
+	}
 	m.applyMu.Unlock()
 	if err != nil {
-		if updated {
-			m.mu.Lock()
-			m.service = oldService
-			m.serviceFromFile = oldFromFile
-			m.mu.Unlock()
-		}
 		return nil, nil, err
 	}
-	svc := m.Service()
 	m.RestartRefresh()
 	return svc, data, nil
 }
@@ -1372,13 +1390,7 @@ func (m *Manager) SourcesStatus() []SourceStatus {
 		m.mu.RUnlock()
 		return nil
 	}
-	clone, err := cloneServiceConfig(m.service)
-	active := ""
-	if err == nil && clone != nil {
-		active = clone.ActiveConfigSource
-	} else {
-		active = m.service.ActiveConfigSource
-	}
+	active := m.service.ActiveConfigSource
 	lastErrors := make(map[string]string, len(m.lastErrors))
 	for k, v := range m.lastErrors {
 		lastErrors[k] = v

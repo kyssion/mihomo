@@ -136,7 +136,11 @@ func (s *packetSender) Send(packet C.PacketAdapter) {
 
 	select {
 	case s.ch <- packet:
-		// put ok, so don't drop packet, will process by other side of chan
+		// Close may have drained the queue just before this send won
+		// the select. Reclaim anything enqueued after that final drain.
+		if s.ctx.Err() != nil {
+			s.dropAll()
+		}
 	case <-s.ctx.Done():
 		packet.Drop() // sender closed when putting data to chan
 	default:

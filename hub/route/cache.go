@@ -18,7 +18,7 @@ func cacheRouter() http.Handler {
 
 func flushFakeIPPool(w http.ResponseWriter, r *http.Request) {
 	err := resolver.FlushFakeIP()
-	if err == nil && resolver.DefaultHostMapper == nil {
+	if err == nil && resolver.Current().DefaultHostMapper == nil {
 		// DNS (and the in-memory mapper) is disabled; still clear persisted buckets.
 		err = cachefile.Cache().FakeIpStore().FlushFakeIP()
 		if err == nil {

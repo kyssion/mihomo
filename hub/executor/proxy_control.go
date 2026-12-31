@@ -184,8 +184,8 @@ func resumeProxyLocked() error {
 	if !resuming {
 		return nil
 	}
-	tunnel.OnRunning()
 	proxystate.SetPaused(false)
+	tunnel.OnRunning()
 	updater.RegisterGeoUpdater()
 	updater.DefaultUiUpdater.AutoDownloadUI()
 	log.Infoln("[Proxy] proxy resumed")
@@ -249,14 +249,20 @@ func PatchGeneral(patch func(general *config.General)) error {
 	applyListenerPatchLocked(general)
 	// An unrelated edit may leave an existing failed listener unchanged.
 	// Newly failed listeners must prevent persistence of the entire patch.
-	for _, name := range listenerStatusLocked(general).Failed {
-		if i := sort.SearchStrings(previous.Failed, name); i < len(previous.Failed) && previous.Failed[i] == name {
-			continue
-		}
+	if err := newListenerFailure(previous, listenerStatusLocked(general)); err != nil {
 		applyListenerPatchLocked(before)
-		return fmt.Errorf("无法启动监听 %s，请检查端口占用和权限", name)
+		return err
 	}
 	commitGeneralPatchLocked(general)
+	return nil
+}
+
+func newListenerFailure(previous, next ProxyStatus) error {
+	for _, name := range next.Failed {
+		if i := sort.SearchStrings(previous.Failed, name); i == len(previous.Failed) || previous.Failed[i] != name {
+			return fmt.Errorf("无法启动监听 %s，请检查端口占用和权限", name)
+		}
+	}
 	return nil
 }
 
@@ -287,8 +293,8 @@ func commitGeneralPatchLocked(general *config.General) {
 	if log.Level() != general.LogLevel {
 		log.SetLevel(general.LogLevel)
 	}
-	if resolver.DisableIPv6 != !general.IPv6 {
-		resolver.DisableIPv6 = !general.IPv6
+	if resolver.Current().DisableIPv6 != !general.IPv6 {
+		updateDNS(currentConfig.DNS, general.IPv6)
 	}
 	updater.SetGeoAutoUpdate(general.GeoAutoUpdate)
 	updater.SetGeoUpdateInterval(general.GeoUpdateInterval)

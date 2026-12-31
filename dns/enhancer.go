@@ -33,7 +33,7 @@ type FakeIPEntry struct {
 // ListFakeIP returns all Fake-IP mappings currently held by the active
 // resolver enhancer (from its memory or persistent pool store).
 func ListFakeIP() []FakeIPEntry {
-	mapper, ok := resolver.DefaultHostMapper.(*ResolverEnhancer)
+	mapper, ok := resolver.Current().DefaultHostMapper.(*ResolverEnhancer)
 	if !ok || mapper == nil {
 		return nil
 	}

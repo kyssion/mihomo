@@ -96,45 +96,51 @@ func ParseWithBytesAndService(buf []byte, svc *config.ServiceConfig) (*config.Co
 }
 
 // ApplyConfig dispatch configure to all parts without ExternalController
-func ApplyConfig(cfg *config.Config, force bool) {
+func ApplyConfig(cfg *config.Config, force bool) error {
 	mux.Lock()
 	defer mux.Unlock()
-	applyConfigLocked(cfg, force)
-}
-
-func applyConfigLocked(cfg *config.Config, force bool) {
-	currentConfig = cfg
+	before := currentConfig
+	previous := proxyStatusLocked()
+	previousDNS := resolver.Current()
+	if before != nil && !force && !proxyPaused {
+		// Non-forced reloads intentionally retain the active built-in ports.
+		tun := cfg.General.Tun
+		applyPausedGeneral(cfg.General, before.General)
+		cfg.General.Tun = tun
+		cfg.General.AllowLan, cfg.General.BindAddress = before.General.AllowLan, before.General.BindAddress
+		cfg.General.SkipAuthPrefixes = before.General.SkipAuthPrefixes
+		cfg.General.LanAllowedIPs, cfg.General.LanDisAllowedIPs = before.General.LanAllowedIPs, before.General.LanDisAllowedIPs
+	}
 	proxystate.SetPaused(proxyPaused)
-	log.SetLevel(cfg.General.LogLevel)
-
 	tunnel.OnSuspend()
-
-	ca.ResetCertificate()
-	for _, c := range cfg.TLS.CustomTrustCert {
-		if err := ca.AddCertificate(c); err != nil {
-			log.Warnln("%s\nadd error: %s", c, err.Error())
+	// Keep the previous providers alive until all required binds succeed.
+	// Initial startup can still expose the controller for repairs.
+	stageNetworkLocked(cfg, force, nil)
+	if before != nil && !proxyPaused {
+		if err := newListenerFailure(previous, proxyStatusLocked()); err != nil {
+			stageNetworkLocked(before, true, &previousDNS)
+			closeReplacedProviders(cfg.Providers, before.Providers)
+			closeReplacedProviders(cfg.RuleProviders, before.RuleProviders)
+			tunnel.OnRunning()
+			if rollback := newListenerFailure(previous, proxyStatusLocked()); rollback != nil {
+				return fmt.Errorf("%w (restore listeners: %v)", err, rollback)
+			}
+			return err
 		}
 	}
-
-	updateExperimental(cfg.Experimental)
-	updateUsers(cfg.Users)
-	updateProxies(cfg.Proxies, cfg.Providers)
-	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders)
+	tunnel.UpdateRouting(cfg.Proxies, cfg.Providers, cfg.Rules, cfg.SubRules, cfg.RuleProviders)
+	if before != nil {
+		closeReplacedProviders(before.Providers, cfg.Providers)
+		closeReplacedProviders(before.RuleProviders, cfg.RuleProviders)
+	}
 	updateSniffer(cfg.Sniffer)
-	updateHosts(cfg.Hosts)
-	updateGeneral(cfg.General)
-	geodata.SetOptions(cfg.GeoOptions())
-	updateDNS(cfg.DNS, cfg.General.IPv6)
 	if proxyPaused {
 		stopNTP()
 	} else {
 		updateNTP(cfg.NTP) // initialize NTP after DNS because an NTP server may be a hostname.
 	}
-	updateListeners(cfg.General, cfg.Listeners, force)
 	if !proxyPaused {
-		updateTun(cfg.General) // tun should not care "force"
 		updateIPTables(cfg)
-		updateTunnels(cfg.Tunnels)
 	}
 
 	tunnel.OnInnerLoading()
@@ -152,6 +158,42 @@ func applyConfigLocked(cfg *config.Config, force bool) {
 	updateUpdater(cfg)
 
 	resolver.ResetConnection()
+	return nil
+}
+
+func stageNetworkLocked(cfg *config.Config, force bool, restoreDNS *resolver.Runtime) {
+	log.SetLevel(cfg.General.LogLevel)
+	ca.ResetCertificate()
+	for _, c := range cfg.TLS.CustomTrustCert {
+		if err := ca.AddCertificate(c); err != nil {
+			log.Warnln("%s\nadd error: %s", c, err.Error())
+		}
+	}
+
+	updateExperimental(cfg.Experimental)
+	updateUsers(cfg.Users)
+	updateHosts(cfg.Hosts)
+	geodata.SetOptions(cfg.GeoOptions())
+
+	currentConfig = cfg
+	updateGeneral(cfg.General)
+	if restoreDNS == nil {
+		updateDNS(cfg.DNS, cfg.General.IPv6)
+	} else {
+		// Preserve the original resolver caches and fake-IP mapping on rollback.
+		resolver.SetUseSystemHosts(cfg.DNS.UseSystemHosts)
+		resolver.Install(*restoreDNS)
+		if cfg.DNS.Enable {
+			startDNSListeners(cfg.DNS)
+		} else {
+			dns.ReCreateServer("", nil, nil)
+		}
+	}
+	updateListeners(cfg.General, cfg.Listeners, force)
+	if !proxyPaused {
+		updateTun(cfg.General)
+		updateTunnels(cfg.Tunnels)
+	}
 }
 
 func initInnerTcp() {
@@ -163,7 +205,7 @@ func initInnerTcp() {
 func NetworkState() (paused bool, ports *listener.Ports, tun LC.Tun, dnsRunning bool) {
 	mux.Lock()
 	defer mux.Unlock()
-	dnsRunning = !proxyPaused && resolver.DefaultResolver != nil
+	dnsRunning = !proxyPaused && resolver.Current().DefaultResolver != nil
 	if addr := dnsListenAddress(); dnsRunning && addr != "" {
 		tcp, udp := dns.ListenerStatus(addr)
 		dnsRunning = tcp && udp
@@ -229,7 +271,7 @@ func getGeneralRuntime() *config.General {
 		Mode:         tunnel.Mode(),
 		UnifiedDelay: adapter.UnifiedDelay.Load(),
 		LogLevel:     log.Level(),
-		IPv6:         !resolver.DisableIPv6,
+		IPv6:         !resolver.Current().DisableIPv6,
 		Interface:    dialer.DefaultInterface.Load(),
 		RoutingMark:  int(dialer.DefaultRoutingMark.Load()),
 		GeoXUrl: config.GeoXUrl{
@@ -367,11 +409,7 @@ func stopNTP() {
 
 func updateDNS(c *config.DNS, generalIPv6 bool) {
 	if !c.Enable {
-		resolver.DefaultResolver = nil
-		resolver.DefaultHostMapper = nil
-		resolver.DefaultService = nil
-		resolver.ProxyServerHostResolver = nil
-		resolver.DirectHostResolver = nil
+		resolver.Install(resolver.Runtime{DisableIPv6: !generalIPv6})
 		dns.ReCreateServer("", nil, nil)
 		return
 	}
@@ -406,28 +444,21 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 	})
 
 	// reuse cache of old host mapper
-	if old := resolver.DefaultHostMapper; old != nil {
-		m.PatchFrom(old.(*dns.ResolverEnhancer))
+	if old, ok := resolver.Current().DefaultHostMapper.(*dns.ResolverEnhancer); ok {
+		m.PatchFrom(old)
 	}
-
-	s := dns.NewService(r, m)
-
-	resolver.DefaultResolver = r
-	resolver.DefaultHostMapper = m
-	resolver.DefaultService = s
-	resolver.SetUseSystemHosts(c.UseSystemHosts)
-
+	state := resolver.Runtime{
+		DefaultResolver: r, DefaultService: dns.NewService(r, m), DefaultHostMapper: m,
+		ProxyServerHostResolver: r.Resolver, DirectHostResolver: r.Resolver, DisableIPv6: !generalIPv6,
+	}
 	if r.ProxyResolver.Invalid() {
-		resolver.ProxyServerHostResolver = r.ProxyResolver
-	} else {
-		resolver.ProxyServerHostResolver = r.Resolver
+		state.ProxyServerHostResolver = r.ProxyResolver
 	}
-
 	if r.DirectResolver.Invalid() {
-		resolver.DirectHostResolver = r.DirectResolver
-	} else {
-		resolver.DirectHostResolver = r.Resolver
+		state.DirectHostResolver = r.DirectResolver
 	}
+	resolver.SetUseSystemHosts(c.UseSystemHosts)
+	resolver.Install(state)
 
 	if proxyPaused {
 		dns.ReCreateServer("", nil, nil)
@@ -440,21 +471,11 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 func startDNSListeners(c *config.DNS) {
 	lc := inbound.NewListenConfig()
 	lc.SetRouteMark(c.ListenRoutingMark)
-	dns.ReCreateServer(c.Listen, lc, resolver.DefaultService)
+	dns.ReCreateServer(c.Listen, lc, resolver.Current().DefaultService)
 }
 
 func updateHosts(tree *trie.DomainTrie[resolver.HostValue]) {
 	resolver.SetDefaultHosts(resolver.NewHosts(tree))
-}
-
-func updateProxies(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {
-	_, previous := tunnel.UpdateProxies(proxies, providers)
-	closeReplacedProviders(previous, providers)
-}
-
-func updateRules(rules []C.Rule, subRules map[string][]C.Rule, ruleProviders map[string]P.RuleProvider) {
-	_, _, previous := tunnel.UpdateRules(rules, subRules, ruleProviders)
-	closeReplacedProviders(previous, ruleProviders)
 }
 
 // Workers belonging to a replaced config must not wake up on the next resume.
@@ -576,7 +597,6 @@ func updateUpdater(cfg *config.Config) {
 func updateGeneral(general *config.General) {
 	tunnel.SetMode(general.Mode)
 	tunnel.SetFindProcessMode(general.FindProcessMode)
-	resolver.DisableIPv6 = !general.IPv6
 
 	dialer.SetTcpConcurrent(general.TCPConcurrent)
 	if general.TCPConcurrent {
