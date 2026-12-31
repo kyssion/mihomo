@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/proxystate"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/updater"
 	"github.com/metacubex/mihomo/config"
@@ -29,6 +30,7 @@ func ProxyPaused() bool {
 func SetProxyEnabledInitial(enabled bool) {
 	mux.Lock()
 	proxyPaused = !enabled
+	proxystate.SetPaused(proxyPaused)
 	mux.Unlock()
 }
 
@@ -48,6 +50,8 @@ func pauseProxyLocked() error {
 		return nil
 	}
 	proxyPaused = true
+	proxystate.SetPaused(true)
+	updater.RegisterGeoUpdater()
 	tunnel.OnSuspend()
 	stopNTP()
 	listener.CloseAllProxyListeners(tunnel.Tunnel)
@@ -68,12 +72,18 @@ func resumeProxyLocked() error {
 	cfg := currentConfig
 	proxyPaused = false
 	updateDNS(cfg.DNS, cfg.General.IPv6)
+	tunnel.OnInnerLoading()
+	loadProvider(cfg.Providers, true)
+	loadProvider(cfg.RuleProviders, true)
 	updateNTP(cfg.NTP)
 	updateListeners(cfg.General, cfg.Listeners, true)
 	updateTun(cfg.General)
 	updateIPTables(cfg)
 	updateTunnels(cfg.Tunnels)
 	tunnel.OnRunning()
+	proxystate.SetPaused(false)
+	updater.RegisterGeoUpdater()
+	updater.DefaultUiUpdater.AutoDownloadUI()
 	log.Infoln("[Proxy] proxy resumed")
 	return nil
 }

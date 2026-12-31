@@ -9,6 +9,7 @@ import (
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/singledo"
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/proxystate"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
@@ -95,26 +96,36 @@ func (hc *HealthCheck) taskDone(success bool) {
 }
 
 func (hc *HealthCheck) process() {
-	ticker := time.NewTicker(hc.interval)
-	go hc.check()
-	for {
-		select {
-		case <-ticker.C:
-			lastTouch := hc.lastTouch.Load()
-			since := time.Since(lastTouch)
-			if !hc.lazy || since < hc.interval {
-				hc.check()
-			} else {
-				log.Debugln("Skip once health check because we are lazy")
+	for proxystate.Wait(hc.ctx) {
+		session := proxystate.Session()
+		hc.checkAutomatic()
+		ticker := time.NewTicker(hc.interval)
+	loop:
+		for {
+			select {
+			case <-ticker.C:
+				if !hc.lazy || time.Since(hc.lastTouch.Load()) < hc.interval {
+					hc.checkAutomatic()
+				}
+			case <-session.Done():
+				break loop
+			case <-hc.ctx.Done():
+				break loop
 			}
-		case <-hc.ctx.Done():
-			ticker.Stop()
-			return
 		}
+		ticker.Stop()
 	}
 }
 
+func (hc *HealthCheck) checkAutomatic() {
+	ctx, cancel := proxystate.Job(hc.ctx)
+	defer cancel()
+	hc.checkContext(ctx)
+}
+
 func (hc *HealthCheck) setProxies(proxies []C.Proxy) {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
 	hc.proxies = proxies
 }
 
@@ -174,7 +185,14 @@ func (hc *HealthCheck) touch() {
 }
 
 func (hc *HealthCheck) check() {
-	if len(hc.proxies) == 0 {
+	hc.checkContext(hc.ctx)
+}
+
+func (hc *HealthCheck) checkContext(ctx context.Context) {
+	hc.mu.Lock()
+	proxies := hc.proxies
+	hc.mu.Unlock()
+	if len(proxies) == 0 || ctx.Err() != nil {
 		return
 	}
 
@@ -188,12 +206,12 @@ func (hc *HealthCheck) check() {
 
 		// execute default health check
 		option := &extraOption{filters: nil, expectedStatus: hc.expectedStatus}
-		hc.execute(b, hc.url, id, option)
+		hc.execute(ctx, proxies, b, hc.url, id, option)
 
 		// execute extra health check
 		if len(hc.extra) != 0 {
 			for url, option := range hc.extra {
-				hc.execute(b, url, id, option)
+				hc.execute(ctx, proxies, b, url, id, option)
 			}
 		}
 		_ = b.Wait()
@@ -202,7 +220,7 @@ func (hc *HealthCheck) check() {
 	})
 }
 
-func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extraOption) {
+func (hc *HealthCheck) execute(parent context.Context, proxies []C.Proxy, b *errgroup.Group, url, uid string, option *extraOption) {
 	url = strings.TrimSpace(url)
 	if len(url) == 0 {
 		log.Debugln("Health Check has been skipped due to testUrl is empty, {%s}", uid)
@@ -223,8 +241,8 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 		}
 	}
 
-	targets := make([]C.Proxy, 0, len(hc.proxies))
-	for _, proxy := range hc.proxies {
+	targets := make([]C.Proxy, 0, len(proxies))
+	for _, proxy := range proxies {
 		// skip proxies that do not require health check
 		if filterReg != nil {
 			if match, _ := filterReg.MatchString(proxy.Name()); !match {
@@ -237,8 +255,11 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 	for _, proxy := range targets {
 		p := proxy
 		b.Go(func() error {
-			ctx, cancel := context.WithTimeout(hc.ctx, hc.timeout)
+			ctx, cancel := context.WithTimeout(parent, hc.timeout)
 			defer cancel()
+			if ctx.Err() != nil {
+				return nil
+			}
 			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
 			delay, err := p.URLTest(ctx, url, expectedStatus)
 			hc.taskDone(err == nil && delay > 0)

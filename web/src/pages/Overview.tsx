@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -20,7 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { api, downloadFile } from '../lib/api';
+import { api, withPreview, downloadFile } from '../lib/api';
 import { useNow, usePoll, useWebSocket } from '../lib/hooks';
 import {
   classNames,
@@ -223,7 +223,10 @@ export function OverviewPage() {
     if (!silent) toast('已刷新概览数据', 'info');
   };
 
+  const reloadRequest = useRef(0);
   const openReloadConfirm = async () => {
+    const requestId = ++reloadRequest.current;
+    setReloadDiffLoading(false);
     setConfirmReload(true);
     setReloadDiff(null);
     setReloadDiffError('');
@@ -234,11 +237,11 @@ export function OverviewPage() {
     setReloadDiffLoading(true);
     try {
       const diff = await api.post<ConfigDiff>('/configs/diff', { source });
-      setReloadDiff(diff);
+      if (requestId === reloadRequest.current) setReloadDiff(diff);
     } catch (err) {
-      setReloadDiffError((err as Error).message || '无法计算配置差异');
+      if (requestId === reloadRequest.current) setReloadDiffError((err as Error).message || '无法计算配置差异');
     } finally {
-      setReloadDiffLoading(false);
+      if (requestId === reloadRequest.current) setReloadDiffLoading(false);
     }
   };
 
@@ -246,7 +249,7 @@ export function OverviewPage() {
     setBusy('reload-config');
     setReloadError('');
     try {
-      await api.post('/configs/reset');
+      await api.post(summary?.explicit ? '/configs/reset' : withPreview('/configs/reset', reloadDiff?.previewId ?? ''));
       setConfirmReload(false);
       await refreshConfig();
       refreshOverview(true);
@@ -368,8 +371,8 @@ export function OverviewPage() {
               </div>
               <p className="proxy-control-desc">
                 {proxyPaused
-                  ? '代理端口、TUN 与现有连接已停止，控制面 API 和 Web 页面保持在线。暂停状态会保存在本地配置中，重启后保持暂停；点击「启动代理」后按最新配置恢复。'
-                  : '关闭后只停止所有代理端口、TUN 与现有代理连接，控制面 API 和 Web 页面继续可用，可随时重新启动；状态会持久化，重启后保持不变。'}
+                  ? '代理端口、TUN、现有连接与自动更新已停止。管理页面和手动更新仍可使用。暂停状态会保存在本地配置中，重启后保持暂停；点击「启动代理」后按最新配置恢复。'
+                  : '暂停后将停止代理端口、TUN、现有代理连接、自动更新和健康检查。管理页面与手动更新仍可使用，重启后保持暂停。'}
               </p>
             </div>
           </div>
@@ -908,7 +911,7 @@ export function OverviewPage() {
             <button type="button" className="btn btn-ghost" onClick={() => setConfirmReload(false)} disabled={busy === 'reload-config'}>
               取消
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => void reloadActiveConfig()} disabled={busy !== null}>
+            <button type="button" className="btn btn-primary" onClick={() => void reloadActiveConfig()} disabled={busy !== null || reloadDiffLoading || (!summary?.explicit && !reloadDiff?.previewId)}>
               {busy === 'reload-config' ? <Spinner size={14} /> : <RotateCcw size={14} />}
               确认重新加载
             </button>
@@ -917,7 +920,7 @@ export function OverviewPage() {
       >
         <div className="settings-form">
           <p className="modal-text">
-            将重新读取当前生效的配置源（远程会重新拉取，本地会重新读取文件），并按本地 service.yaml 中的覆盖配置重新应用。重载前会自动创建配置备份；若应用失败会保留当前运行配置并提示错误。
+            确认后会应用预览中的配置并保留本地设置和代理开关状态。重载前会自动备份，应用失败时保留当前运行配置。
           </p>
           {reloadDiffLoading ? (
             <div className="center-loading">
@@ -925,12 +928,12 @@ export function OverviewPage() {
             </div>
           ) : reloadDiffError ? (
             <div className="form-info">
-              <AlertTriangle size={14} /> 无法计算差异：{reloadDiffError}（仍可确认重新加载）
+              <AlertTriangle size={14} /> 无法计算差异：{reloadDiffError}
             </div>
           ) : reloadDiff ? (
             <ConfigDiffView diff={reloadDiff} />
           ) : (
-            <div className="muted">当前为 CLI 显式配置模式，无配置源差异信息，仍可确认重新加载。</div>
+            <div className="muted">{summary?.explicit ? 'CLI 显式配置模式将按启动参数重新加载。' : '无法获取当前配置源，请重新预览。'}</div>
           )}
           {reloadError && (
             <div className="form-error">

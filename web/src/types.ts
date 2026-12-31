@@ -687,6 +687,7 @@ export interface DiffCandidate {
 }
 
 export interface ConfigDiff {
+  previewId: string;
   changed: boolean;
   mode: DiffMode;
   ports: DiffSection;

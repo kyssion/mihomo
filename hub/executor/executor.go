@@ -23,6 +23,7 @@ import (
 	"github.com/metacubex/mihomo/component/keepalive"
 	"github.com/metacubex/mihomo/component/profile"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
+	"github.com/metacubex/mihomo/component/proxystate"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/resource"
 	"github.com/metacubex/mihomo/component/sniffer"
@@ -104,6 +105,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
 
 func applyConfigLocked(cfg *config.Config, force bool) {
 	currentConfig = cfg
+	proxystate.SetPaused(proxyPaused)
 	log.SetLevel(cfg.General.LogLevel)
 
 	tunnel.OnSuspend()
@@ -138,9 +140,9 @@ func applyConfigLocked(cfg *config.Config, force bool) {
 	tunnel.OnInnerLoading()
 
 	initInnerTcp()
-	loadProvider(cfg.Providers)
+	loadProvider(cfg.Providers, false)
 	updateProfile(cfg)
-	loadProvider(cfg.RuleProviders)
+	loadProvider(cfg.RuleProviders, false)
 	runtime.GC()
 	if proxyPaused {
 		tunnel.OnSuspend()
@@ -383,16 +385,35 @@ func updateHosts(tree *trie.DomainTrie[resolver.HostValue]) {
 }
 
 func updateProxies(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {
-	tunnel.UpdateProxies(proxies, providers)
+	_, previous := tunnel.UpdateProxies(proxies, providers)
+	closeReplacedProviders(previous, providers)
 }
 
 func updateRules(rules []C.Rule, subRules map[string][]C.Rule, ruleProviders map[string]P.RuleProvider) {
-	tunnel.UpdateRules(rules, subRules, ruleProviders)
+	_, _, previous := tunnel.UpdateRules(rules, subRules, ruleProviders)
+	closeReplacedProviders(previous, ruleProviders)
 }
 
-func loadProvider[T P.Provider](providers map[string]T) {
+// Workers belonging to a replaced config must not wake up on the next resume.
+func closeReplacedProviders[T P.Provider](old, current map[string]T) {
+	for name, p := range old {
+		if closer, ok := any(p).(interface{ Close() error }); ok && any(current[name]) != any(p) {
+			_ = closer.Close()
+		}
+	}
+}
+
+func loadProvider[T P.Provider](providers map[string]T, resuming bool) {
 	load := func(pv T) {
 		name := pv.Name()
+		if resuming {
+			if deferred, ok := any(pv).(interface{ ResumeInitial() error }); ok {
+				if err := deferred.ResumeInitial(); err != nil {
+					log.Errorln("resume provider %s error: %v", name, err)
+				}
+			}
+			return
+		}
 		if pv.VehicleType() == P.Compatible {
 			log.Infoln("Start initial compatible provider %s", name)
 		} else {
@@ -484,7 +505,9 @@ func updateUpdater(cfg *config.Config) {
 
 	controller := cfg.Controller
 	updater.DefaultUiUpdater = updater.NewUiUpdater(controller.ExternalUI, controller.ExternalUIURL, controller.ExternalUIName)
-	updater.DefaultUiUpdater.AutoDownloadUI()
+	if !proxyPaused {
+		updater.DefaultUiUpdater.AutoDownloadUI()
+	}
 }
 
 //go:linkname temporaryUpdateGeneral github.com/metacubex/mihomo/config.temporaryUpdateGeneral

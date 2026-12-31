@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/proxystate"
 	"github.com/metacubex/mihomo/component/slowdown"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/hub/redact"
@@ -30,24 +31,25 @@ type FetcherStatus struct {
 }
 
 type Fetcher[V any] struct {
-	ctx           context.Context
-	ctxCancel     context.CancelFunc
-	resourceType  string
-	name          string
-	vehicle       P.Vehicle
-	bundleFile    BundleFile
-	updatedAt     time.Time
-	hash          utils.HashType
-	parser        Parser[V]
-	interval      time.Duration
-	onUpdate      func(V)
-	watcher       *fswatch.Watcher
-	loadBufMutex  sync.Mutex
-	statusMutex   sync.RWMutex
-	lastError     string
-	lastErrorAt   time.Time
-	lastSuccessAt time.Time
-	backoff       slowdown.Backoff
+	ctx             context.Context
+	ctxCancel       context.CancelFunc
+	resourceType    string
+	name            string
+	vehicle         P.Vehicle
+	bundleFile      BundleFile
+	updatedAt       time.Time
+	hash            utils.HashType
+	parser          Parser[V]
+	interval        time.Duration
+	onUpdate        func(V)
+	watcher         *fswatch.Watcher
+	deferredInitial bool // owned by the executor during initialization/resume
+	loadBufMutex    sync.Mutex
+	statusMutex     sync.RWMutex
+	lastError       string
+	lastErrorAt     time.Time
+	lastSuccessAt   time.Time
+	backoff         slowdown.Backoff
 }
 
 func (f *Fetcher[V]) Status() FetcherStatus {
@@ -168,6 +170,13 @@ func (f *Fetcher[V]) Initial() (V, error) {
 		}
 	}
 
+	// An uncached HTTP provider is initialized by ResumeInitial before
+	// the executor opens proxy listeners. Manual updates remain available.
+	if f.vehicle.Type() == P.HTTP && proxystate.Session().Err() != nil {
+		f.deferredInitial = true
+		return lo.Empty[V](), nil
+	}
+
 	// parse local file error, fallback to remote
 	contents, _, updateErr := f.Update()
 
@@ -184,11 +193,38 @@ func (f *Fetcher[V]) Initial() (V, error) {
 	return contents, nil
 }
 
+// ResumeInitial completes the first download exactly once, including for
+// providers with no refresh interval. A manual update may have populated it.
+func (f *Fetcher[V]) ResumeInitial() error {
+	if !f.deferredInitial {
+		return nil
+	}
+	f.deferredInitial = false
+	var err error
+	if f.UpdatedAt().IsZero() {
+		_, _, err = f.Update()
+	}
+	if f.interval > 0 {
+		go f.pullLoop(false)
+	}
+	return err
+}
+
 func (f *Fetcher[V]) Update() (V, bool, error) {
+	return f.update(f.ctx)
+}
+
+func (f *Fetcher[V]) update(ctx context.Context) (V, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
 	f.loadBufMutex.Lock()
 	currentHash := f.hash
 	f.loadBufMutex.Unlock()
-	buf, hash, err := f.vehicle.Read(f.ctx, currentHash)
+	buf, hash, err := f.vehicle.Read(ctx, currentHash)
+	if ctx.Err() != nil {
+		return lo.Empty[V](), false, ctx.Err()
+	}
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
 		err = sanitizeProviderError(err)
@@ -255,14 +291,18 @@ func (f *Fetcher[V]) Close() error {
 }
 
 func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
+	if !proxystate.Wait(f.ctx) {
+		return
+	}
 	initialInterval := f.interval - time.Since(f.UpdatedAt())
 	if initialInterval > f.interval {
 		initialInterval = f.interval
 	}
 
-	if forceUpdate {
+	if forceUpdate && initialInterval <= 0 {
 		log.Warnln("[Provider] %s not updated for a long time, force refresh", f.Name())
 		f.updateWithLog()
+		initialInterval = f.interval
 	}
 	if attempt := f.backoff.Attempt(); attempt > 0 { // f.Update() was failed, decrease the interval from backoff to achieve fast retry
 		if duration := f.backoff.ForAttempt(attempt); duration < initialInterval {
@@ -275,6 +315,9 @@ func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
 	for {
 		select {
 		case <-timer.C:
+			if !proxystate.Wait(f.ctx) {
+				return
+			}
 			f.updateWithLog()
 			interval := f.interval
 			if attempt := f.backoff.Attempt(); attempt > 0 { // f.Update() was failed, decrease the interval from backoff to achieve fast retry
@@ -310,11 +353,18 @@ func (f *Fetcher[V]) startPullLoop(forceUpdate bool) (err error) {
 }
 
 func (f *Fetcher[V]) updateCallback(path string) {
-	f.updateWithLog()
+	if proxystate.Wait(f.ctx) {
+		f.updateWithLog()
+	}
 }
 
 func (f *Fetcher[V]) updateWithLog() {
-	_, same, err := f.Update()
+	ctx, cancel := proxystate.Job(f.ctx)
+	defer cancel()
+	_, same, err := f.update(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		log.Errorln("[Provider] %s pull error: %s", f.Name(), err.Error())
 		return

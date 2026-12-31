@@ -124,6 +124,23 @@ func (m *Manager) ReadSourceContent(name string) (*SourceContent, error) {
 // WriteSourceContent validates and atomically saves a local config source file.
 // When apply is true and the source is active, the active config is reapplied.
 func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, apply bool) (*SourceContent, bool, error) {
+	return m.WriteSourcePreview(ctx, name, content, apply, "")
+}
+
+func (m *Manager) WriteSourcePreview(ctx context.Context, name, content string, apply bool, id string) (*SourceContent, bool, error) {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	if id != "" {
+		p, err := m.takePreview(id, "payload", "")
+		if err != nil {
+			return nil, false, err
+		}
+		if string(p.data) != content {
+			return nil, false, ErrPreviewExpired
+		}
+	}
 	src, err := m.sourceConfig(name)
 	if err != nil {
 		return nil, false, err
@@ -158,7 +175,10 @@ func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, 
 	svc := m.Service()
 	isActive := svc != nil && svc.ActiveConfigSource == name
 	if apply && isActive && !m.explicit {
-		if err := m.RefreshSource(ctx, name); err != nil {
+		m.mu.RLock()
+		applier := m.applier
+		m.mu.RUnlock()
+		if err := m.applyWithRemoteCache(src, svc, applier, data, configsource.RemoteMeta{}, false); err != nil {
 			var rollbackErr error
 			if readErr == nil {
 				if len(oldData) > 0 {
@@ -177,13 +197,18 @@ func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, 
 			}
 			return nil, false, err
 		}
+		m.rememberResolved(data, svc)
+		m.setCurrentSource(name)
 		applied = true
-	} else {
-		if err := configsource.WriteSourceState(m.homeDir, name, data); err != nil {
-			log.Warnln("[ConfigSource] write source state %q failed: %s", name, err.Error())
-		}
-		m.clearError(name)
+	} else if isActive && !m.explicit {
+		m.mu.Lock()
+		m.resolveOnResume = true
+		m.mu.Unlock()
 	}
+	if err := configsource.WriteSourceState(m.homeDir, name, data); err != nil {
+		log.Warnln("[ConfigSource] write source state %q failed: %s", name, err.Error())
+	}
+	m.clearError(name)
 	info, err := m.ReadSourceContent(name)
 	if err != nil {
 		return nil, applied, err

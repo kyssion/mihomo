@@ -71,7 +71,32 @@ func SetASNUrl(url string) {
 	asnUrl = url
 }
 
+// A disabled cold start parses rules to populate the dashboard. Missing
+// databases must not trigger downloads until the user starts the proxy.
+// This guard is used only before the external controller starts.
+var offlineStartup atomic.Pointer[atomic.Bool]
+
+func DeferStartupDownloads() func() bool {
+	deferred := new(atomic.Bool)
+	offlineStartup.Store(deferred)
+	return func() bool {
+		offlineStartup.Store(nil)
+		return deferred.Load()
+	}
+}
+
+func deferDownload() error {
+	if deferred := offlineStartup.Load(); deferred != nil {
+		deferred.Store(true)
+		return fmt.Errorf("geodata initialization deferred until proxy startup")
+	}
+	return nil
+}
+
 func downloadToPath(url string, path string) error {
+	if err := deferDownload(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
 	defer cancel()
 	err := downloadToPathWith(ctx, url, path)
@@ -150,6 +175,9 @@ func InitGeoSite() error {
 	if !initGeoSite {
 		if err := Verify(C.GeositeName); err != nil {
 			log.Warnln("GeoSite.dat invalid, remove and download: %s", err)
+			if err := deferDownload(); err != nil {
+				return err
+			}
 			if err := os.Remove(C.Path.GeoSite()); err != nil {
 				return fmt.Errorf("can't remove invalid GeoSite.dat: %s", err.Error())
 			}
@@ -179,6 +207,9 @@ func InitGeoIP() error {
 		if initGeoIP != 1 {
 			if err := Verify(C.GeoipName); err != nil {
 				log.Warnln("GeoIP.dat invalid, remove and download: %s", err)
+				if err := deferDownload(); err != nil {
+					return err
+				}
 				if err := os.Remove(C.Path.GeoIP()); err != nil {
 					return fmt.Errorf("can't remove invalid GeoIP.dat: %s", err.Error())
 				}
@@ -201,6 +232,9 @@ func InitGeoIP() error {
 	if initGeoIP != 2 {
 		if !mmdb.Verify(C.Path.MMDB()) {
 			log.Warnln("MMDB invalid, remove and download")
+			if err := deferDownload(); err != nil {
+				return err
+			}
 			if err := os.Remove(C.Path.MMDB()); err != nil {
 				return fmt.Errorf("can't remove invalid MMDB: %s", err.Error())
 			}
@@ -228,6 +262,9 @@ func InitASN() error {
 	if !initASN {
 		if !mmdb.Verify(C.Path.ASN()) {
 			log.Warnln("ASN invalid, remove and download")
+			if err := deferDownload(); err != nil {
+				return err
+			}
 			if err := os.Remove(C.Path.ASN()); err != nil {
 				return fmt.Errorf("can't remove invalid ASN: %s", err.Error())
 			}

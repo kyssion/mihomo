@@ -212,7 +212,11 @@ func main() {
 	configmanager.SetCurrent(manager)
 	defer manager.Stop()
 
-	resolvedConfigBytes, err := manager.ResolveActive()
+	resolve := manager.ResolveStartup
+	if testConfig {
+		resolve = manager.ResolveActive
+	}
+	resolvedConfigBytes, err := resolve()
 	if err != nil {
 		log.Fatalln("Initial configuration error: %s", err.Error())
 		return
@@ -302,6 +306,7 @@ func main() {
 			if err := executor.SetProxyEnabled(svc.ProxyEnabled); err != nil {
 				log.Errorln("Apply proxy state error: %s", err.Error())
 			}
+			manager.RestartRefresh()
 		}
 	}
 }

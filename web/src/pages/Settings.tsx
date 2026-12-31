@@ -19,7 +19,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { api, getSecret } from '../lib/api';
+import { api, withPreview, getSecret } from '../lib/api';
 import {
   classNames,
   formatBytes,
@@ -159,7 +159,6 @@ export function SettingsPage() {
   const [forceReload, setForceReload] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [confirmRestore, setConfirmRestore] = useState(false);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const [reloadDiff, setReloadDiff] = useState<ConfigDiff | null>(null);
   const [reloadDiffLoading, setReloadDiffLoading] = useState(false);
@@ -502,7 +501,10 @@ export function SettingsPage() {
 
   const forceQuery = forceReload ? '?force=true' : '';
 
+  const reloadRequest = useRef(0);
   const openReloadConfirm = async () => {
+    const requestId = ++reloadRequest.current;
+    setReloadDiffLoading(false);
     setReloadConfirmOpen(true);
     setReloadDiff(null);
     setReloadDiffError('');
@@ -512,11 +514,11 @@ export function SettingsPage() {
     setReloadDiffLoading(true);
     try {
       const diff = await api.post<ConfigDiff>('/configs/diff', { source: activeName });
-      setReloadDiff(diff);
+      if (requestId === reloadRequest.current) setReloadDiff(diff);
     } catch (err) {
-      setReloadDiffError((err as Error).message || '无法计算配置差异');
+      if (requestId === reloadRequest.current) setReloadDiffError((err as Error).message || '无法计算配置差异');
     } finally {
-      setReloadDiffLoading(false);
+      if (requestId === reloadRequest.current) setReloadDiffLoading(false);
     }
   };
 
@@ -524,7 +526,7 @@ export function SettingsPage() {
     setBusy('reload-source');
     setReloadError('');
     try {
-      await api.post('/configs/reset');
+      await api.post(serviceInfo?.explicit ? '/configs/reset' : withPreview('/configs/reset', reloadDiff?.previewId ?? ''));
       clearDirty();
       await refreshConfig();
       toast('当前配置源已重新加载', 'success');
@@ -539,6 +541,7 @@ export function SettingsPage() {
     }
   };
 
+  const applyRequest = useRef(0);
   const openApplyConfirm = async (kind: 'yaml' | 'file') => {
     if (kind === 'yaml' && !yaml.trim()) {
       toast('请先粘贴 YAML 配置内容', 'error');
@@ -549,6 +552,7 @@ export function SettingsPage() {
       toast('请填写 YAML 文件路径', 'error');
       return;
     }
+    const requestId = ++applyRequest.current;
     setPendingApply({ kind });
     setApplyDiff(null);
     setApplyDiffError('');
@@ -559,27 +563,27 @@ export function SettingsPage() {
         '/configs/diff',
         kind === 'yaml' ? { payload: yaml } : { path: targetPath },
       );
-      setApplyDiff(diff);
+      if (requestId === applyRequest.current) setApplyDiff(diff);
     } catch (err) {
-      setApplyDiffError((err as Error).message || '无法计算配置差异');
+      if (requestId === applyRequest.current) setApplyDiffError((err as Error).message || '无法计算配置差异');
     } finally {
-      setApplyDiffLoading(false);
+      if (requestId === applyRequest.current) setApplyDiffLoading(false);
     }
   };
 
   const confirmPendingApply = async () => {
-    if (!pendingApply) return;
+    if (!pendingApply || !applyDiff?.previewId) return;
     const kind = pendingApply.kind;
     setBusy(kind === 'yaml' ? 'yaml' : 'reload');
     setApplyError('');
     try {
       if (kind === 'yaml') {
-        await api.put(`/configs${forceQuery}`, { payload: yaml });
+        await api.put(withPreview(`/configs${forceQuery}`, applyDiff.previewId), { payload: yaml });
         setYaml('');
         setYamlValidation(null);
         setShowYaml(false);
       } else {
-        await api.put(`/configs${forceQuery}`, { path: reloadPath.trim() });
+        await api.put(withPreview(`/configs${forceQuery}`, applyDiff.previewId), { path: applyDiff.candidate?.path });
       }
       clearDirty();
       await refreshConfig();
@@ -616,15 +620,6 @@ export function SettingsPage() {
   const restartCore = async () => {
     setConfirmRestart(false);
     void doJob('restart', '已发送重启指令', () => api.post('/restart'));
-  };
-
-  const restoreConfig = () => {
-    setConfirmRestore(false);
-    void doJob('restore', '已重新加载当前配置源并保留本地设置', async () => {
-      await api.post('/configs/reset');
-      clearDirty();
-      await refreshConfig();
-    });
   };
 
   const refreshStorageEntries = async (showLoading = false) => {
@@ -861,7 +856,7 @@ export function SettingsPage() {
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={busy !== null || savingGeneral || savingTun || savingTuic}
-              onClick={() => setConfirmRestore(true)}
+              onClick={() => void openReloadConfirm()}
             >
               <RefreshCw size={14} /> 重载配置源
             </button>
@@ -2101,7 +2096,7 @@ export function SettingsPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy !== null}
+              disabled={busy !== null || reloadDiffLoading || (!serviceInfo?.explicit && !reloadDiff?.previewId)}
               onClick={() => void confirmReloadCurrentSource()}
             >
               {busy === 'reload-source' ? <Spinner size={14} /> : <RotateCcw size={14} />}
@@ -2114,7 +2109,7 @@ export function SettingsPage() {
           <div className="hint-line">
             <AlertTriangle size={14} />
             <span>
-              重新读取当前生效配置源（远程会重新拉取，本地会重新读取文件），并按本地 service.yaml 中的覆盖配置重新应用。应用失败会保留当前运行配置并显示错误原因；重新加载前会自动保存配置备份。
+              确认后会应用预览中的配置并保留本地设置和代理开关状态。重载前会自动备份，应用失败时保留当前运行配置。
             </span>
           </div>
           {reloadDiffLoading ? (
@@ -2123,12 +2118,12 @@ export function SettingsPage() {
             </div>
           ) : reloadDiffError ? (
             <div className="form-info">
-              <AlertTriangle size={14} /> 无法计算差异：{reloadDiffError}（仍可确认重新加载）
+              <AlertTriangle size={14} /> 无法计算差异：{reloadDiffError}
             </div>
           ) : reloadDiff ? (
             <ConfigDiffView diff={reloadDiff} />
           ) : (
-            <div className="muted">当前为 CLI 显式配置模式，无配置源差异信息，仍可确认重新加载。</div>
+            <div className="muted">{serviceInfo?.explicit ? 'CLI 显式配置模式将按启动参数重新加载。' : '无法获取当前配置源，请重新预览。'}</div>
           )}
           {reloadError && (
             <div className="form-error">
@@ -2158,7 +2153,7 @@ export function SettingsPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy !== null}
+              disabled={busy !== null || applyDiffLoading || !applyDiff?.previewId}
               onClick={() => void confirmPendingApply()}
             >
               {busy === 'yaml' || busy === 'reload' ? <Spinner size={14} /> : <Save size={14} />}
@@ -2182,12 +2177,12 @@ export function SettingsPage() {
             </div>
           ) : applyDiffError ? (
             <div className="form-info">
-              <AlertTriangle size={14} /> 无法计算差异：{applyDiffError}（仍可确认应用）
+              <AlertTriangle size={14} /> 无法计算差异：{applyDiffError}
             </div>
           ) : applyDiff ? (
             <ConfigDiffView diff={applyDiff} />
           ) : (
-            <div className="muted">暂无差异信息，可直接确认应用。</div>
+            <div className="muted">请重新打开窗口获取预览。</div>
           )}
           {applyError && (
             <div className="form-error">
@@ -2195,26 +2190,6 @@ export function SettingsPage() {
             </div>
           )}
         </div>
-      </Modal>
-
-      <Modal
-        open={confirmRestore}
-        title="一键还原配置"
-        onClose={() => setConfirmRestore(false)}
-        footer={
-          <>
-            <button type="button" className="btn btn-ghost" onClick={() => setConfirmRestore(false)}>
-              取消
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => void restoreConfig()}>
-              确认还原
-            </button>
-          </>
-        }
-      >
-        <p className="modal-text">
-          将重新加载当前生效配置源（本地配置文件或远程订阅）并按本地 service.yaml 中的客户端配置重新应用。已保存的本地设置（端口、模式、TUN、TUIC、嗅探等）仍然优先于配置源中的同名字段；若当前代理处于暂停状态，还原后仍保持暂停。
-        </p>
       </Modal>
 
       <Modal

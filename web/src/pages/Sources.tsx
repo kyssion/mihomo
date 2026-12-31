@@ -21,7 +21,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { api, setSecret } from '../lib/api';
+import { api, withPreview, setSecret } from '../lib/api';
 import { usePoll } from '../lib/hooks';
 import {
   classNames,
@@ -350,16 +350,19 @@ export function SourcesPage() {
     setBusy('save-source');
     let renamedFrom: string | null = null;
     try {
-      let targetName = name;
-      if (editingName && name !== editingName) {
-        await api.post(`/config-sources/${encodeURIComponent(editingName)}/rename`, { 'new-name': name });
-        renamedFrom = editingName;
+      const previous = editingName && name !== editingName ? editingName : null;
+      const query = new URLSearchParams();
+      if (form.activate) {
+        query.set('activate', 'true');
+        if (previous) query.set('previous', previous);
+      } else if (previous) {
+        await api.post(`/config-sources/${encodeURIComponent(previous)}/rename`, { 'new-name': name });
+        renamedFrom = previous;
         setEditingName(name);
-        targetName = name;
       }
-      const query = form.activate ? '?activate=true' : '';
-      await api.put(`/config-sources/${encodeURIComponent(targetName)}${query}`, source);
-      toast(form.activate ? `配置源 ${targetName} 已保存并启用` : `配置源 ${targetName} 已保存`, 'success');
+      const path = `/config-sources/${encodeURIComponent(name)}`;
+      await api.put(form.activate ? `${path}?${query}` : path, source);
+      toast(form.activate ? `配置源 ${name} 已保存并启用` : `配置源 ${name} 已保存`, 'success');
       setSourceModalOpen(false);
       setTestResult(null);
       poll.refresh();
@@ -430,12 +433,12 @@ export function SourcesPage() {
   };
 
   const confirmActivateSource = async () => {
-    if (!activateTarget) return;
+    if (!activateTarget || !activateDiff?.previewId) return;
     const name = activateTarget;
     setBusy(`activate:${name}`);
     setActivateError('');
     try {
-      await api.post(`/config-sources/${encodeURIComponent(name)}/activate`);
+      await api.post(withPreview(`/config-sources/${encodeURIComponent(name)}/activate`, activateDiff.previewId));
       toast(`已切换到配置源 ${name}`, 'success');
       setActivateTarget(null);
       poll.refresh();
@@ -481,7 +484,8 @@ export function SourcesPage() {
     setBusy(`refresh:${name}`);
     if (fromModal) setRefreshError('');
     try {
-      await api.post(`/config-sources/${encodeURIComponent(name)}/refresh`);
+      const path = `/config-sources/${encodeURIComponent(name)}/refresh`;
+      await api.post(fromModal ? withPreview(path, refreshDiff?.previewId ?? '') : path);
       toast(`配置源 ${name} 已刷新`, 'success');
       if (fromModal) setRefreshConfirmTarget(null);
       poll.refresh();
@@ -556,16 +560,17 @@ export function SourcesPage() {
       setContentDiffError('配置内容不能为空');
       return;
     }
+    const requestId = contentRequestRef.current;
     setContentDiffLoading(true);
     setContentDiff(null);
     setContentDiffError('');
     try {
       const diff = await api.post<ConfigDiff>('/configs/diff', { payload: contentText });
-      setContentDiff(diff);
+      if (requestId === contentRequestRef.current) setContentDiff(diff);
     } catch (err) {
-      setContentDiffError((err as Error).message || '无法计算配置差异');
+      if (requestId === contentRequestRef.current) setContentDiffError((err as Error).message || '无法计算配置差异');
     } finally {
-      setContentDiffLoading(false);
+      if (requestId === contentRequestRef.current) setContentDiffLoading(false);
     }
   };
 
@@ -589,8 +594,9 @@ export function SourcesPage() {
     setBusy('save-content');
     setContentError('');
     try {
+      const path = `/config-sources/${encodeURIComponent(contentName)}/content`;
       const res = await api.put<{ status: string; applied: boolean; source: SourceContentResponse }>(
-        `/config-sources/${encodeURIComponent(contentName)}/content`,
+        contentDiff ? withPreview(path, contentDiff.previewId) : path,
         { content: contentText, apply: contentApply && contentIsActive },
       );
       toast(
@@ -1313,7 +1319,7 @@ export function SourcesPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={busy !== null || contentLoading || !contentText.trim()}
+                disabled={busy !== null || contentLoading || !contentText.trim() || contentDiffLoading || !!contentDiffError}
                 onClick={() => void saveSourceContent()}
               >
                 {busy === 'save-content' ? <Spinner size={14} /> : <Save size={14} />}
@@ -1372,7 +1378,7 @@ export function SourcesPage() {
                 className={classNames('textarea code-textarea source-content-textarea', contentError && 'input-error')}
                 rows={22}
                 value={contentText}
-                readOnly={contentType === 'remote'}
+                readOnly={contentType === 'remote' || contentDiffLoading}
                 spellCheck={false}
                 onChange={(event) => {
                   if (contentType === 'remote') return;
@@ -1447,7 +1453,7 @@ export function SourcesPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy !== null}
+              disabled={busy !== null || activateDiffLoading || !activateDiff?.previewId}
               onClick={() => void confirmActivateSource()}
             >
               {busy === `activate:${activateTarget}` ? <Spinner size={14} /> : <Play size={14} />}
@@ -1474,7 +1480,7 @@ export function SourcesPage() {
           ) : activateDiff ? (
             <ConfigDiffView diff={activateDiff} />
           ) : (
-            <div className="muted">暂无差异信息，可直接确认切换。</div>
+            <div className="muted">请重新打开窗口获取预览。</div>
           )}
           {activateError && (
             <div className="form-error">
@@ -1503,7 +1509,7 @@ export function SourcesPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy !== null}
+              disabled={busy !== null || refreshDiffLoading || !refreshDiff?.previewId || refreshDiff.candidate?.fromCache}
               onClick={() => {
                 if (refreshConfirmTarget) void refreshSource(refreshConfirmTarget, true);
               }}
@@ -1516,7 +1522,7 @@ export function SourcesPage() {
       >
         <div className="settings-form">
           <p className="modal-text">
-            确定重新加载当前生效的配置源 <strong>{refreshConfirmTarget}</strong> 吗？远程配置源会重新拉取最新内容，本地配置源会重新读取文件，并按本地 service.yaml 设置应用。
+            确定重新加载当前生效的配置源 <strong>{refreshConfirmTarget}</strong> 吗？确认后会应用本次预览的内容。
           </p>
           <div className="hint-line">
             <AlertTriangle size={14} />
@@ -1528,12 +1534,15 @@ export function SourcesPage() {
             </div>
           ) : refreshDiffError ? (
             <div className="form-info">
-              <AlertTriangle size={14} /> 无法计算差异：{refreshDiffError}（仍可确认重新加载）
+              <AlertTriangle size={14} /> 无法计算差异：{refreshDiffError}
             </div>
           ) : refreshDiff ? (
-            <ConfigDiffView diff={refreshDiff} />
+            <>
+              {refreshDiff.candidate?.fromCache && <div className="form-error">远程获取失败，仅展示缓存。请稍后重新刷新。</div>}
+              <ConfigDiffView diff={refreshDiff} />
+            </>
           ) : (
-            <div className="muted">暂无差异信息，可直接确认重新加载。</div>
+            <div className="muted">请重新打开窗口获取预览。</div>
           )}
           {refreshError && (
             <div className="form-error">

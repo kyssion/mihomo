@@ -167,6 +167,7 @@ export function ConfigDiffView({ diff }: { diff: ConfigDiff }) {
       {candidate && (
         <div className="diff-candidate">
           <span>{candidateLabel}</span>
+          {diff.previewId && <span>预览有效期 5 分钟，配置变化后需重新预览</span>}
           {candidate.updatedAt && hasRealTime(candidate.updatedAt) && (
             <span>快照时间：{formatDateTime(candidate.updatedAt)}</span>
           )}

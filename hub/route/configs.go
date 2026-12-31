@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -207,6 +208,13 @@ func getProxyControl(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, proxyControlResponse())
 }
 
+func configErrorStatus(err error, fallback int) int {
+	if errors.Is(err, configmanager.ErrPreviewExpired) {
+		return http.StatusConflict
+	}
+	return fallback
+}
+
 func resetConfigs(w http.ResponseWriter, r *http.Request) {
 	m := configmanager.Current()
 	if m == nil {
@@ -222,8 +230,8 @@ func resetConfigs(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源前备份失败", err)
 		return
 	}
-	if err := m.ApplyActive(ctx); err != nil {
-		render.Status(r, http.StatusBadGateway)
+	if err := m.ReloadPreview(ctx, r.URL.Query().Get("preview")); err != nil {
+		render.Status(r, configErrorStatus(err, http.StatusBadGateway))
 		render.JSON(w, r, newError(err.Error()))
 		recordAudit(r, "config", "config.reload", "active-source", "重新加载当前配置源失败", err)
 		return
@@ -923,19 +931,33 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config", "config.apply", "runtime", "应用临时 YAML 配置失败", err)
 		return
 	}
-	cfg, err := parseConfigWithService(data)
+	apply := func(data []byte, svc *config.ServiceConfig) error {
+		cfg, err := executor.ParseWithBytesAndService(data, svc)
+		if err != nil {
+			return err
+		}
+		executor.ApplyConfig(cfg, force)
+		return nil
+	}
+	id := r.URL.Query().Get("preview")
+	if m := configmanager.Current(); m != nil {
+		path := req.Path
+		if req.Payload == "" && path == "" {
+			path = C.Path.Config()
+		}
+		err = m.ApplyTemporary(id, path, data, apply)
+	} else if id != "" {
+		err = configmanager.ErrPreviewExpired
+	} else {
+		err = apply(data, nil)
+	}
 	if err != nil {
-		render.Status(r, http.StatusBadRequest)
+		render.Status(r, configErrorStatus(err, http.StatusBadRequest))
 		render.JSON(w, r, newError(err.Error()))
 		recordAudit(r, "config", "config.apply", "runtime", "应用临时 YAML 配置失败", err)
 		return
 	}
-
-	executor.ApplyConfig(cfg, force)
 	closeAllActiveConnections()
-	if m := configmanager.Current(); m != nil {
-		m.SetTemporaryConfig(data)
-	}
 	target := "temporary-yaml"
 	if req.Path != "" {
 		target = req.Path

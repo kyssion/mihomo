@@ -96,6 +96,11 @@ function withBody(method: string) {
     });
 }
 
+export function withPreview(path: string, previewId: string): string {
+  if (!previewId) throw new Error('预览不可用，请重新预览');
+  return path + (path.includes('?') ? '&' : '?') + 'preview=' + encodeURIComponent(previewId);
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: withBody('POST'),

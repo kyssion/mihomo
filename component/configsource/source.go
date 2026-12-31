@@ -283,11 +283,21 @@ func RenameCache(homeDir, oldName, newName string) error {
 // FetchRemote downloads a remote full Clash YAML config. It does not modify the
 // cache; callers decide whether to persist the snapshot after validation.
 func FetchRemote(ctx context.Context, homeDir string, src config.ConfigSource) (*FetchResult, error) {
+	return fetchRemote(ctx, homeDir, src, true)
+}
+
+// FetchRemoteFresh skips validators from a previous definition (e.g. different
+// authentication headers at the same URL) without deleting its good cache.
+func FetchRemoteFresh(ctx context.Context, homeDir string, src config.ConfigSource) (*FetchResult, error) {
+	return fetchRemote(ctx, homeDir, src, false)
+}
+
+func fetchRemote(ctx context.Context, homeDir string, src config.ConfigSource, conditional bool) (*FetchResult, error) {
 	if src.Type != config.ConfigSourceRemote {
 		return nil, fmt.Errorf("config source %q is not remote", src.Name)
 	}
 	cachedMeta, _ := ReadRemoteMeta(homeDir, src.Name)
-	if !CacheMatchesURL(cachedMeta, src.URL) {
+	if !conditional || !CacheMatchesURL(cachedMeta, src.URL) {
 		// Conditional request metadata (ETag/Last-Modified/hash) belongs to a
 		// previous URL; a changed URL must be fetched fresh.
 		cachedMeta = RemoteMeta{}

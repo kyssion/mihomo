@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react';
 import { LoaderCircle, Maximize2, Minimize2, X } from 'lucide-react';
 import { classNames } from '../lib/format';
 
@@ -110,6 +110,8 @@ export function Modal({
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [maximized, setMaximized] = useState(false);
+  // Parent updates often replace onClose. Only opening the dialog should move focus.
+  const closeFromKeyboard = useEffectEvent(onClose);
   useEffect(() => {
     if (!open) {
       setMaximized(false);
@@ -122,7 +124,7 @@ export function Modal({
       'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
+        closeFromKeyboard();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -146,7 +148,7 @@ export function Modal({
       window.removeEventListener('keydown', onKeyDown);
       previousFocus?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>

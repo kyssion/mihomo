@@ -86,6 +86,7 @@ type DiffCandidate struct {
 
 // ConfigDiff is the API response for POST /configs/diff.
 type ConfigDiff struct {
+	PreviewID    string         `json:"previewId"`
 	Changed      bool           `json:"changed"`
 	Mode         ModeDiff       `json:"mode"`
 	Ports        SectionDiff    `json:"ports"`
@@ -565,14 +566,15 @@ func (m *Manager) DiffConfig(ctx context.Context, req DiffRequest) (*ConfigDiff,
 		return nil, errors.New("provide exactly one of payload, path or source")
 	}
 
-	var (
-		data      []byte
-		candidate *DiffCandidate
-	)
+	m.mu.RLock()
+	svc, base := m.service, m.lastRaw
+	m.mu.RUnlock()
+	p := &preview{}
+	candidate := &DiffCandidate{}
 	switch {
 	case req.Payload != "":
-		data = []byte(req.Payload)
-		candidate = &DiffCandidate{Kind: "payload"}
+		p.kind = "payload"
+		p.data = []byte(req.Payload)
 	case strings.TrimSpace(req.Path) != "":
 		path := strings.TrimSpace(req.Path)
 		if !filepath.IsAbs(path) {
@@ -581,80 +583,55 @@ func (m *Manager) DiffConfig(ctx context.Context, req DiffRequest) (*ConfigDiff,
 		if !C.Path.IsSafePath(path) {
 			return nil, C.Path.ErrNotSafePath(path)
 		}
-		var err error
-		data, err = os.ReadFile(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
 		if len(data) == 0 {
 			return nil, fmt.Errorf("configuration file %s is empty", path)
 		}
-		candidate = &DiffCandidate{
-			Kind:   "path",
-			Name:   filepath.Base(path),
-			Path:   path,
-			SHA256: configsource.ContentSHA256(data),
-		}
+		p.kind, p.target, p.data = "path", path, data
+		candidate.Name, candidate.Path = filepath.Base(path), path
 	default:
 		name := strings.TrimSpace(req.Source)
-		src, err := m.sourceConfig(name)
+		src, ok := svc.FindSource(name)
+		if !ok {
+			return nil, fmt.Errorf("config source %q not found", name)
+		}
+		var err error
+		p, err = m.readSource(ctx, src, "", true, false)
 		if err != nil {
 			return nil, err
 		}
-		candidate = &DiffCandidate{Kind: "source", Name: src.Name, Type: src.Type}
-		switch src.Type {
-		case config.ConfigSourceLocal:
-			data, err = configsource.ReadLocal(m.homeDir, *src)
-			if err != nil {
-				return nil, err
-			}
+		candidate.Name, candidate.Type = src.Name, src.Type
+		candidate.FromCache = p.fallback != nil
+		if src.Type == config.ConfigSourceLocal {
 			candidate.Path = config.ResolveSourcePath(m.homeDir, src.Path)
-			candidate.SHA256 = configsource.ContentSHA256(data)
-		case config.ConfigSourceRemote:
-			// Prefer fetching fresh content so switching/reloading a remote source
-			// previews the configuration that will actually be applied. Fall back
-			// to the last cached snapshot when the fetch fails.
-			res, fetchErr := configsource.FetchRemote(ctx, m.homeDir, *src)
-			if fetchErr == nil {
-				data = res.Data
-				if !res.Meta.UpdatedAt.IsZero() {
-					updated := res.Meta.UpdatedAt
-					candidate.UpdatedAt = &updated
-				}
-				candidate.SHA256 = res.Meta.SHA256
-			} else {
-				cached, meta, cacheErr := configsource.ReadRemoteCacheForURL(m.homeDir, src.Name, src.URL)
-				if cacheErr != nil {
-					return nil, fmt.Errorf("source has no cached snapshot (%v) and fetch failed: %w", cacheErr, fetchErr)
-				}
-				data = cached
-				candidate.FromCache = true
-				if !meta.UpdatedAt.IsZero() {
-					updated := meta.UpdatedAt
-					candidate.UpdatedAt = &updated
-				}
-				candidate.SHA256 = meta.SHA256
-			}
-			if candidate.SHA256 == "" {
-				candidate.SHA256 = configsource.ContentSHA256(data)
-			}
-		default:
-			return nil, fmt.Errorf("unsupported config source type %q", src.Type)
+		}
+		if !p.meta.UpdatedAt.IsZero() {
+			updated := p.meta.UpdatedAt
+			candidate.UpdatedAt = &updated
 		}
 	}
-
+	p.service, p.current = svc, base
+	data := p.data
+	candidate.Kind, candidate.SHA256 = p.kind, configsource.ContentSHA256(data)
 	candidateRaw, err := config.UnmarshalRawConfig(data)
 	if err != nil {
 		return nil, fmt.Errorf("parse candidate config: %w", err)
 	}
-	if svc := m.Service(); svc != nil {
+	if svc != nil {
 		svc.ApplyToRaw(candidateRaw)
 	}
-	currentRaw := m.EffectiveRaw()
+	currentRaw := base
 	if currentRaw == nil {
 		currentRaw = config.DefaultRawConfig()
 	}
 	diff := buildConfigDiff(currentRaw, candidateRaw)
 	diff.Candidate = candidate
+	diff.PreviewID, err = m.storePreview(p)
+	if err != nil {
+		return nil, err
+	}
 	return diff, nil
 }
