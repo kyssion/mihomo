@@ -26,7 +26,7 @@ func TestMihomo_Hysteria(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "hysteria")
+	id, err := startContainer(t, cfg, hostCfg, "hysteria")
 	if err != nil {
 		assert.FailNow(t, err.Error())
 	}

@@ -22,7 +22,7 @@ func TestMihomo_SnellObfsHTTP(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/config.conf", C.Path.Resolve("snell-http.conf"))},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "snell-http")
+	id, err := startContainer(t, cfg, hostCfg, "snell-http")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -55,7 +55,7 @@ func TestMihomo_SnellObfsTLS(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/config.conf", C.Path.Resolve("snell-tls.conf"))},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "snell-tls")
+	id, err := startContainer(t, cfg, hostCfg, "snell-tls")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -88,7 +88,7 @@ func TestMihomo_Snell(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/config.conf", C.Path.Resolve("snell.conf"))},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "snell")
+	id, err := startContainer(t, cfg, hostCfg, "snell")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -118,7 +118,7 @@ func TestMihomo_Snellv3(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/config.conf", C.Path.Resolve("snell.conf"))},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "snell")
+	id, err := startContainer(t, cfg, hostCfg, "snell")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -150,7 +150,7 @@ func Benchmark_Snell(b *testing.B) {
 		Binds:        []string{fmt.Sprintf("%s:/config.conf", C.Path.Resolve("snell-http.conf"))},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "snell-bench")
+	id, err := startContainer(b, cfg, hostCfg, "snell-bench")
 	require.NoError(b, err)
 
 	b.Cleanup(func() {

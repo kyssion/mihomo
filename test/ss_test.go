@@ -81,7 +81,7 @@ func testMihomo_Shadowsocks(t *testing.T, method string, password string) {
 		PortBindings: defaultPortBindings,
 	}
 
-	id, err := startContainer(cfg, hostCfg, "ss")
+	id, err := startContainer(t, cfg, hostCfg, "ss")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -113,7 +113,7 @@ func testMihomo_ShadowsocksRust(t *testing.T, method string, password string) {
 		PortBindings: defaultPortBindings,
 	}
 
-	id, err := startContainer(cfg, hostCfg, "ss-rust")
+	id, err := startContainer(t, cfg, hostCfg, "ss-rust")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -147,7 +147,7 @@ func TestMihomo_ShadowsocksObfsHTTP(t *testing.T) {
 		PortBindings: defaultPortBindings,
 	}
 
-	id, err := startContainer(cfg, hostCfg, "ss-obfs-http")
+	id, err := startContainer(t, cfg, hostCfg, "ss-obfs-http")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -185,7 +185,7 @@ func TestMihomo_ShadowsocksObfsTLS(t *testing.T) {
 		PortBindings: defaultPortBindings,
 	}
 
-	id, err := startContainer(cfg, hostCfg, "ss-obfs-tls")
+	id, err := startContainer(t, cfg, hostCfg, "ss-obfs-tls")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -223,7 +223,7 @@ func TestMihomo_ShadowsocksV2RayPlugin(t *testing.T) {
 		PortBindings: defaultPortBindings,
 	}
 
-	id, err := startContainer(cfg, hostCfg, "ss-v2ray-plugin")
+	id, err := startContainer(t, cfg, hostCfg, "ss-v2ray-plugin")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -259,7 +259,7 @@ func Benchmark_Shadowsocks(b *testing.B) {
 		PortBindings: defaultPortBindings,
 	}
 
-	id, err := startContainer(cfg, hostCfg, "ss-bench")
+	id, err := startContainer(b, cfg, hostCfg, "ss-bench")
 	require.NoError(b, err)
 
 	b.Cleanup(func() {
@@ -292,7 +292,7 @@ func TestMihomo_ShadowsocksUoT(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/etc/xray/config.json", configPath)},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "xray-ss")
+	id, err := startContainer(t, cfg, hostCfg, "xray-ss")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {

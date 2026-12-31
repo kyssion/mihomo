@@ -9,7 +9,7 @@
                     {
                         "id": "b831381d-6324-4d53-ad4f-8cda48b30811",
                         "email": "xtls@example.com",
-                        "flow": "xtls-rprx-direct",
+                        "flow": "xtls-rprx-vision",
                         "level": 0
                     }
                 ],
@@ -17,8 +17,8 @@
             },
             "streamSettings": {
                 "network": "tcp",
-                "security": "xtls",
-                "xtlsSettings": {
+                "security": "tls",
+                "tlsSettings": {
                     "certificates": [
                         {
                             "certificateFile": "/etc/ssl/v2ray/fullchain.pem",

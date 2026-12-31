@@ -26,7 +26,7 @@ func TestMihomo_VlessTLS(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vless-tls")
+	id, err := startContainer(t, cfg, hostCfg, "vless-tls")
 	if err != nil {
 		assert.FailNow(t, err.Error())
 	}
@@ -65,7 +65,7 @@ func TestMihomo_VlessXTLS(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vless-xtls")
+	id, err := startContainer(t, cfg, hostCfg, "vless-xtls")
 	if err != nil {
 		assert.FailNow(t, err.Error())
 	}
@@ -80,7 +80,7 @@ func TestMihomo_VlessXTLS(t *testing.T) {
 		SkipCertVerify: true,
 		ServerName:     "example.org",
 		UDP:            true,
-		Flow:           "xtls-rprx-direct",
+		Flow:           "xtls-rprx-vision",
 	})
 	if err != nil {
 		assert.FailNow(t, err.Error())
@@ -105,7 +105,7 @@ func TestMihomo_VlessWS(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vless-ws")
+	id, err := startContainer(t, cfg, hostCfg, "vless-ws")
 	if err != nil {
 		assert.FailNow(t, err.Error())
 	}

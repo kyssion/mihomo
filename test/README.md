@@ -25,6 +25,7 @@
   - [x] gRPC
 - [x] Trojan
   - [x] Normal
+  - [x] TCP over TLS (Xray)
   - [x] gRPC
 - [x] Snell
   - [x] Normal
@@ -40,9 +41,8 @@
 
 ### Command
 
-Prerequisite
-
-* docker (support Linux and macOS)
+From the `test` directory, run `go test -short -v ./...` for local SOCKS and DNS tests.
+The full protocol suite requires Docker on Linux or macOS. Images are pulled on demand.
 
 ```
 $ make test

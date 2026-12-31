@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	_ "unsafe"
 
 	"github.com/metacubex/mihomo/component/resolver/hosts"
@@ -16,6 +17,7 @@ import (
 var (
 	DisableSystemHosts, _ = strconv.ParseBool(os.Getenv("DISABLE_SYSTEM_HOSTS"))
 	UseSystemHosts        bool
+	hostsMu               sync.RWMutex
 )
 
 type Hosts struct {
@@ -28,15 +30,32 @@ func NewHosts(hosts *trie.DomainTrie[HostValue]) Hosts {
 	}
 }
 
+func SetDefaultHosts(h Hosts) {
+	hostsMu.Lock()
+	DefaultHosts = h
+	hostsMu.Unlock()
+}
+
+func SetUseSystemHosts(enabled bool) {
+	hostsMu.Lock()
+	UseSystemHosts = enabled
+	hostsMu.Unlock()
+}
+
 // Return the search result and whether to match the parameter `isDomain`
 func (h *Hosts) Search(domain string, isDomain bool) (*HostValue, bool) {
-	if value := h.DomainTrie.Search(domain); value != nil {
+	// Keep an alias chain on the same immutable tree during config reloads.
+	hostsMu.RLock()
+	tree, useSystemHosts := h.DomainTrie, UseSystemHosts
+	hostsMu.RUnlock()
+
+	if value := tree.Search(domain); value != nil {
 		hostValue := value.Data()
 		for {
 			if isDomain && hostValue.IsDomain {
 				return &hostValue, true
 			} else {
-				if node := h.DomainTrie.Search(hostValue.Domain); node != nil {
+				if node := tree.Search(hostValue.Domain); node != nil {
 					hostValue = node.Data()
 				} else {
 					break
@@ -50,7 +69,7 @@ func (h *Hosts) Search(domain string, isDomain bool) (*HostValue, bool) {
 		return &hostValue, false
 	}
 
-	if !isDomain && !DisableSystemHosts && UseSystemHosts {
+	if !isDomain && !DisableSystemHosts && useSystemHosts {
 		addr, _ := hosts.LookupStaticHost(domain)
 		if hostValue, err := NewHostValue(addr); err == nil {
 			return &hostValue, true

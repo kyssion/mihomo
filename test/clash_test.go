@@ -12,12 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	C "github.com/metacubex/mihomo/constant"
@@ -66,61 +63,6 @@ func init() {
 	}
 	homeDir := filepath.Join(currentDir, "config")
 	C.SetHomeDir(homeDir)
-
-	if isDarwin {
-		localIP, err = defaultRouteIP()
-		if err != nil {
-			panic(err)
-		}
-	}
-
-	c, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
-	if err != nil {
-		panic(err)
-	}
-	defer c.Close()
-
-	list, err := c.ImageList(context.Background(), types.ImageListOptions{All: true})
-	if err != nil {
-		panic(err)
-	}
-
-	imageExist := func(image string) bool {
-		for _, item := range list {
-			for _, tag := range item.RepoTags {
-				if image == tag {
-					return true
-				}
-			}
-		}
-		return false
-	}
-
-	images := []string{
-		ImageShadowsocks,
-		ImageShadowsocksRust,
-		ImageVmess,
-		ImageVless,
-		ImageTrojan,
-		ImageTrojanGo,
-		ImageSnell,
-		ImageXray,
-		ImageHysteria,
-	}
-
-	for _, image := range images {
-		if imageExist(image) {
-			continue
-		}
-
-		println("pulling image:", image)
-		imageStream, err := c.ImagePull(context.Background(), image, types.ImagePullOptions{})
-		if err != nil {
-			panic(err)
-		}
-
-		io.Copy(io.Discard, imageStream)
-	}
 }
 
 var clean = `
@@ -130,11 +72,12 @@ mixed-port: 0
 redir-port: 0
 tproxy-port: 0
 dns:
-	enable: false
+  enable: false
 `
 
-func cleanup() {
-	parseAndApply(clean)
+func cleanup(t *testing.T) {
+	t.Helper()
+	require.NoError(t, parseAndApply(clean))
 }
 
 func parseAndApply(cfgStr string) error {
@@ -148,11 +91,9 @@ func parseAndApply(cfgStr string) error {
 }
 
 func newPingPongPair() (chan []byte, chan []byte, func(t *testing.T) error) {
-	pingCh := make(chan []byte)
-	pongCh := make(chan []byte)
+	pingCh := make(chan []byte, 1)
+	pongCh := make(chan []byte, 1)
 	test := func(t *testing.T) error {
-		defer close(pingCh)
-		defer close(pongCh)
 		pingOpen := false
 		pongOpen := false
 		var recv []byte
@@ -180,11 +121,9 @@ func newPingPongPair() (chan []byte, chan []byte, func(t *testing.T) error) {
 }
 
 func newLargeDataPair() (chan hashPair, chan hashPair, func(t *testing.T) error) {
-	pingCh := make(chan hashPair)
-	pongCh := make(chan hashPair)
+	pingCh := make(chan hashPair, 1)
+	pongCh := make(chan hashPair, 1)
 	test := func(t *testing.T) error {
-		defer close(pingCh)
-		defer close(pongCh)
 		pingOpen := false
 		pongOpen := false
 		var serverPair hashPair
@@ -215,43 +154,13 @@ func newLargeDataPair() (chan hashPair, chan hashPair, func(t *testing.T) error)
 }
 
 func testPingPongWithSocksPort(t *testing.T, port int) {
-	pingCh, pongCh, test := newPingPongPair()
-	go func() {
-		l, err := Listen("tcp", ":10001")
-		require.NoError(t, err)
-		defer l.Close()
-
-		c, err := l.Accept()
-		require.NoError(t, err)
-
-		buf := make([]byte, 4)
-		_, err = io.ReadFull(c, buf)
-		require.NoError(t, err)
-
-		pingCh <- buf
-		_, err = c.Write([]byte("pong"))
-		require.NoError(t, err)
-	}()
-
-	go func() {
+	require.NoError(t, testPingPongWithConn(t, func() net.Conn {
 		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		require.NoError(t, err)
-		defer c.Close()
-
 		_, err = socks5.ClientHandshake(c, socks5.ParseAddr("127.0.0.1:10001"), socks5.CmdConnect, nil)
 		require.NoError(t, err)
-
-		_, err = c.Write([]byte("ping"))
-		require.NoError(t, err)
-
-		buf := make([]byte, 4)
-		_, err = io.ReadFull(c, buf)
-		require.NoError(t, err)
-
-		pongCh <- buf
-	}()
-
-	test(t)
+		return c
+	}))
 }
 
 func testPingPongWithConn(t *testing.T, cc func() net.Conn) error {
@@ -268,6 +177,7 @@ func testPingPongWithConn(t *testing.T, cc func() net.Conn) error {
 			return
 		}
 
+		defer c.Close()
 		buf := make([]byte, 4)
 		if _, err := io.ReadFull(c, buf); err != nil {
 			return
@@ -450,27 +360,19 @@ func testLargeDataWithPacketConn(t *testing.T, pc net.PacketConn) error {
 	pingCh, pongCh, test := newLargeDataPair()
 	writeRandData := func(pc net.PacketConn, addr net.Addr) (map[int][]byte, error) {
 		hashMap := map[int][]byte{}
-		mux := sync.Mutex{}
-		go func() {
-			for i := 0; i < times; i++ {
-				buf := make([]byte, chunkSize)
-				if _, err := rand.Read(buf[1:]); err != nil {
-					t.Log(err.Error())
-					return
-				}
-				buf[0] = byte(i)
-
-				hash := md5.Sum(buf)
-				mux.Lock()
-				hashMap[i] = hash[:]
-				mux.Unlock()
-
-				if _, err := pc.WriteTo(buf, addr); err != nil {
-					t.Log(err.Error())
-					return
-				}
+		for i := 0; i < times; i++ {
+			buf := make([]byte, chunkSize)
+			if _, err := rand.Read(buf[1:]); err != nil {
+				return nil, err
 			}
-		}()
+			buf[0] = byte(i)
+			hash := md5.Sum(buf)
+			hashMap[i] = hash[:]
+
+			if _, err := pc.WriteTo(buf, addr); err != nil {
+				return nil, err
+			}
+		}
 
 		return hashMap, nil
 	}
@@ -666,7 +568,7 @@ log-level: silent
 
 	err := parseAndApply(basic)
 	require.NoError(t, err)
-	defer cleanup()
+	defer cleanup(t)
 
 	require.True(t, TCPing(net.JoinHostPort(localIP.String(), "10000")))
 	testPingPongWithSocksPort(t, 10000)

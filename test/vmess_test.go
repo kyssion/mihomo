@@ -23,7 +23,7 @@ func TestMihomo_Vmess(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/etc/v2ray/config.json", configPath)},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess")
+	id, err := startContainer(t, cfg, hostCfg, "vmess")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -56,7 +56,7 @@ func TestMihomo_VmessAuthenticatedLength(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/etc/v2ray/config.json", configPath)},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess")
+	id, err := startContainer(t, cfg, hostCfg, "vmess")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -90,7 +90,7 @@ func TestMihomo_VmessPacketAddr(t *testing.T) {
 		Binds:        []string{fmt.Sprintf("%s:/etc/v2ray/config.json", configPath)},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess")
+	id, err := startContainer(t, cfg, hostCfg, "vmess")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -126,7 +126,7 @@ func TestMihomo_VmessTLS(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-tls")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-tls")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -163,7 +163,7 @@ func TestMihomo_VmessHTTP2(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-http2")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-http2")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -203,7 +203,7 @@ func TestMihomo_VmessHTTP(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-http")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-http")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -253,7 +253,7 @@ func TestMihomo_VmessWebsocket(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-ws")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-ws")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -288,7 +288,7 @@ func TestMihomo_VmessWebsocketTLS(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-ws")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-ws")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -325,7 +325,7 @@ func TestMihomo_VmessGrpc(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-grpc")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-grpc")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -364,7 +364,7 @@ func TestMihomo_VmessWebsocket0RTT(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-ws-0rtt")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-ws-0rtt")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -402,7 +402,7 @@ func TestMihomo_VmessWebsocketXray0RTT(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-xray-ws-0rtt")
+	id, err := startContainer(t, cfg, hostCfg, "vmess-xray-ws-0rtt")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -439,7 +439,7 @@ func Benchmark_Vmess(b *testing.B) {
 		Binds:        []string{fmt.Sprintf("%s:/etc/v2ray/config.json", configPath)},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "vmess-bench")
+	id, err := startContainer(b, cfg, hostCfg, "vmess-bench")
 	require.NoError(b, err)
 
 	b.Cleanup(func() {

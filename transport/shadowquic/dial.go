@@ -21,6 +21,19 @@ type DialQuicOption struct {
 	ConnectionIDLength int
 }
 
+// A dual-stack wildcard socket can share its ephemeral port with a more
+// specific loopback listener on macOS. Replies would go to that listener.
+func quicLocalAddress(remote netip.Addr) string {
+	remote = remote.Unmap()
+	if !remote.IsLoopback() {
+		return ""
+	}
+	if remote.Is4() {
+		return "127.0.0.1:0"
+	}
+	return "[::1]:0"
+}
+
 func DialQuic(ctx context.Context, address string, opts []dialer.Option, pDialer PacketDialer, tlsConf *tls.Config, conf *quic.Config, option DialQuicOption) (net.PacketConn, *quic.Conn, error) {
 	d := dialer.NewDialer(
 		dialer.WithOptions(opts...),
@@ -30,7 +43,7 @@ func DialQuic(ctx context.Context, address string, opts []dialer.Option, pDialer
 				return nil, err
 			}
 			udpAddr := net.UDPAddrFromAddrPort(addrPort)
-			packetConn, err := pDialer.ListenPacket(ctx, "udp", "", udpAddr.AddrPort())
+			packetConn, err := pDialer.ListenPacket(ctx, "udp", quicLocalAddress(addrPort.Addr()), addrPort)
 			if err != nil {
 				return nil, err
 			}

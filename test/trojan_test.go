@@ -26,7 +26,7 @@ func TestMihomo_Trojan(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "trojan")
+	id, err := startContainer(t, cfg, hostCfg, "trojan")
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -62,7 +62,7 @@ func TestMihomo_TrojanGrpc(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "trojan-grpc")
+	id, err := startContainer(t, cfg, hostCfg, "trojan-grpc")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -101,7 +101,7 @@ func TestMihomo_TrojanWebsocket(t *testing.T) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "trojan-ws")
+	id, err := startContainer(t, cfg, hostCfg, "trojan-ws")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanContainer(id)
@@ -123,7 +123,7 @@ func TestMihomo_TrojanWebsocket(t *testing.T) {
 	testSuit(t, proxy)
 }
 
-func TestMihomo_TrojanXTLS(t *testing.T) {
+func TestMihomo_TrojanXrayTLS(t *testing.T) {
 	cfg := &container.Config{
 		Image:        ImageXray,
 		ExposedPorts: defaultExposedPorts,
@@ -131,13 +131,13 @@ func TestMihomo_TrojanXTLS(t *testing.T) {
 	hostCfg := &container.HostConfig{
 		PortBindings: defaultPortBindings,
 		Binds: []string{
-			fmt.Sprintf("%s:/etc/xray/config.json", C.Path.Resolve("trojan-xtls.json")),
+			fmt.Sprintf("%s:/etc/xray/config.json", C.Path.Resolve("trojan-xray-tls.json")),
 			fmt.Sprintf("%s:/etc/ssl/v2ray/fullchain.pem", C.Path.Resolve("example.org.pem")),
 			fmt.Sprintf("%s:/etc/ssl/v2ray/privkey.pem", C.Path.Resolve("example.org-key.pem")),
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "trojan-xtls")
+	id, err := startContainer(t, cfg, hostCfg, "trojan-xray-tls")
 	if err != nil {
 		require.NoError(t, err)
 	}
@@ -152,8 +152,6 @@ func TestMihomo_TrojanXTLS(t *testing.T) {
 		SkipCertVerify: true,
 		UDP:            true,
 		Network:        "tcp",
-		Flow:           "xtls-rprx-direct",
-		FlowShow:       true,
 	})
 	if err != nil {
 		require.NoError(t, err)
@@ -177,7 +175,7 @@ func Benchmark_Trojan(b *testing.B) {
 		},
 	}
 
-	id, err := startContainer(cfg, hostCfg, "trojan-bench")
+	id, err := startContainer(b, cfg, hostCfg, "trojan-bench")
 	require.NoError(b, err)
 
 	b.Cleanup(func() {
