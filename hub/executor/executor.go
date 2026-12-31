@@ -158,6 +158,14 @@ func initInnerTcp() {
 	inner.New(tunnel.Tunnel)
 }
 
+// NetworkState reads live listeners and DNS under the same lock as resume
+// and pause so health polling cannot observe a partially rebuilt listener.
+func NetworkState() (paused bool, ports *listener.Ports, tun LC.Tun, dnsRunning bool) {
+	mux.Lock()
+	defer mux.Unlock()
+	return proxyPaused, listener.GetPorts(), listener.GetTunConf(), resolver.DefaultResolver != nil
+}
+
 func GetGeneral() *config.General {
 	mux.Lock()
 	defer mux.Unlock()

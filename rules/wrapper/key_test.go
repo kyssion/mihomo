@@ -54,3 +54,21 @@ func TestRuleKeyStableAndApplyDisabled(t *testing.T) {
 		t.Fatal("empty disabled list should leave new rules enabled")
 	}
 }
+
+func TestLegacyKeysMigrateOnEdit(t *testing.T) {
+	rule := stubRule{ruleType: C.Domain, payload: "example.com", adapter: "Proxy"}
+	first := NewIndexedRuleWrapper(rule, "rules", "first", 0)
+	second := NewIndexedRuleWrapper(rule, "rules", "first", 1)
+	rules := []C.Rule{first, second}
+	ApplyDisabled(rules, []string{RuleKey(rule)})
+	if !first.IsDisabled() || !second.IsDisabled() {
+		t.Fatal("legacy configuration lost its disabled scope")
+	}
+	first.SetDisabled(false)
+	keys := DisabledRuleKeys(rules)
+	second.SetDisabled(false)
+	ApplyDisabled(rules, keys)
+	if first.IsDisabled() || !second.IsDisabled() {
+		t.Fatal("edited key still affects both occurrences")
+	}
+}

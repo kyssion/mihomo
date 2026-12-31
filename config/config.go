@@ -1114,7 +1114,7 @@ func verifySubRuleCircularReferences(n string, subRules map[string][]C.Rule, arr
 func parseRules(rulesConfig []string, proxies map[string]C.Proxy, ruleProviders map[string]P.RuleProvider, subRules map[string][]C.Rule, format string) ([]C.Rule, error) {
 	var rules []C.Rule
 
-	// parse rules
+	occurrences := make(map[string]int)
 	for idx, line := range rulesConfig {
 		tp, payload, target, params := RC.ParseRulePayload(line, true)
 		if target == "" {
@@ -1140,7 +1140,10 @@ func parseRules(rulesConfig []string, proxies map[string]C.Proxy, ruleProviders 
 			}
 		}
 
-		parsed = RW.NewRuleWrapper(parsed)
+		// Retain all parsed fields (including flags such as no-resolve).
+		definition := fmt.Sprintf("%q", append([]string{tp, payload, target}, params...))
+		parsed = RW.NewIndexedRuleWrapper(parsed, format, definition, occurrences[definition])
+		occurrences[definition]++
 
 		rules = append(rules, parsed)
 	}

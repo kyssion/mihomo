@@ -453,7 +453,7 @@ func TestManagerBackupAndRestore(t *testing.T) {
 	}
 }
 
-func TestManagerSyncEffectiveRawAfterOverrideUpdate(t *testing.T) {
+func TestManagerEffectiveRawAfterRuntimeDelta(t *testing.T) {
 	m, _ := setupPhase3Manager(t, phase3LocalYAML)
 	svc, err := m.CloneService()
 	if err != nil {
@@ -479,9 +479,11 @@ func TestManagerSyncEffectiveRawAfterOverrideUpdate(t *testing.T) {
 	if m.EffectiveRaw().Mode.String() != "rule" {
 		t.Fatalf("expected stale raw before sync, got %s", m.EffectiveRaw().Mode.String())
 	}
-	m.SyncEffectiveRaw()
+	m.mu.Lock()
+	m.applyRuntimeDeltaLocked(&config.ServiceConfig{Mode: &mode})
+	m.mu.Unlock()
 	if m.EffectiveRaw().Mode.String() != "direct" {
-		t.Fatalf("SyncEffectiveRaw did not apply service override: %s", m.EffectiveRaw().Mode.String())
+		t.Fatalf("runtime patch did not apply mode: %s", m.EffectiveRaw().Mode.String())
 	}
 }
 

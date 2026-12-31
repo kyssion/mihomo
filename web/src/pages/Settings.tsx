@@ -2109,7 +2109,7 @@ export function SettingsPage() {
           <div className="hint-line">
             <AlertTriangle size={14} />
             <span>
-              确认后会应用预览中的配置并保留本地设置和代理开关状态。重载前会自动备份，应用失败时保留当前运行配置。
+              确认后会应用预览中的配置并保留本地设置和代理开关状态。重载前会自动备份。即使配置未变化，重载成功后也会断开现有连接。应用失败时保留当前运行配置。
             </span>
           </div>
           {reloadDiffLoading ? (

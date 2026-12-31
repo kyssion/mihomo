@@ -260,8 +260,9 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 	for index := range update.Rules {
 		if index < 0 || index >= len(rules) {
 			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, newError(fmt.Sprintf("rule index %d is out of range", index)))
-			recordAudit(r, "rule", "rule.disable", "rules", "规则索引越界", nil)
+			err := fmt.Errorf("rule index %d is out of range", index)
+			render.JSON(w, r, newError(err.Error()))
+			recordAudit(r, "rule", "rule.disable", "rules", "规则索引越界", err)
 			return
 		}
 	}
@@ -269,15 +270,17 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 		items, ok := subRules[group]
 		if !ok {
 			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, newError(fmt.Sprintf("sub-rule group %q not found", group)))
-			recordAudit(r, "rule", "rule.disable", "rules", "子规则组不存在", nil)
+			err := fmt.Errorf("sub-rule group %q not found", group)
+			render.JSON(w, r, newError(err.Error()))
+			recordAudit(r, "rule", "rule.disable", "rules", "子规则组不存在", err)
 			return
 		}
 		for index := range groupUpdates {
 			if index < 0 || index >= len(items) {
 				render.Status(r, http.StatusBadRequest)
-				render.JSON(w, r, newError(fmt.Sprintf("sub-rule %s[%d] index is out of range", group, index)))
-				recordAudit(r, "rule", "rule.disable", "rules", "子规则索引越界", nil)
+				err := fmt.Errorf("sub-rule %s[%d] index is out of range", group, index)
+				render.JSON(w, r, newError(err.Error()))
+				recordAudit(r, "rule", "rule.disable", "rules", "子规则索引越界", err)
 				return
 			}
 		}

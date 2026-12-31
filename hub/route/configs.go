@@ -196,16 +196,8 @@ func getConfigs(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, general)
 }
 
-func proxyControlResponse() render.M {
-	paused := executor.ProxyPaused()
-	return render.M{
-		"enabled": !paused,
-		"paused":  paused,
-	}
-}
-
 func getProxyControl(w http.ResponseWriter, r *http.Request) {
-	render.JSON(w, r, proxyControlResponse())
+	render.JSON(w, r, executor.GetProxyStatus())
 }
 
 func configErrorStatus(err error, fallback int) int {
@@ -262,9 +254,12 @@ func updateProxyControl(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "proxy", "proxy.toggle", "runtime", fmt.Sprintf("切换代理状态为 enabled=%v 失败", *req.Enabled), err)
 		return
 	}
-	resp := proxyControlResponse()
-	resp["status"] = "ok"
-	recordAudit(r, "proxy", "proxy.toggle", "runtime", fmt.Sprintf("代理状态切换为 %s", map[bool]string{true: "运行中", false: "已暂停"}[*req.Enabled]), nil)
+	resp := executor.GetProxyStatus()
+	if resp.Status == "partial" {
+		recordAudit(r, "proxy", "proxy.toggle", "runtime", "代理部分启动", fmt.Errorf("监听失败 %v", resp.Failed))
+	} else {
+		recordAudit(r, "proxy", "proxy.toggle", "runtime", fmt.Sprintf("代理状态切换为 %s", map[bool]string{true: "运行中", false: "已暂停"}[*req.Enabled]), nil)
+	}
 	render.JSON(w, r, resp)
 }
 
@@ -725,11 +720,10 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := configPatchDetail(general)
-	before := executor.SnapshotGeneral()
-	previousMode := executor.GetGeneral().Mode
-
+	var modeChanged bool
 	var applied *config.General
-	err := executor.PatchGeneral(func(current *config.General) {
+	patch := func(current *config.General) {
+		previousMode := current.Mode
 		if general.Port != nil {
 			current.Port = *general.Port
 		}
@@ -800,20 +794,15 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 			current.GeoUpdateInterval = *general.GeoUpdateInterval
 		}
 		applied = current
-	})
-	if err == nil && applied != nil {
-		if m := configmanager.Current(); m != nil {
-			err = m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
-				persistLocalOverrides(svc, general, applied)
-			})
-			if err == nil {
-				m.SyncEffectiveRaw()
-			} else if before != nil {
-				if rollbackErr := executor.RestoreGeneral(before); rollbackErr != nil {
-					err = fmt.Errorf("%w (rollback runtime config failed: %v)", err, rollbackErr)
-				}
-			}
-		}
+		modeChanged = current.Mode != previousMode
+	}
+	var err error
+	if m := configmanager.Current(); m != nil {
+		err = m.PatchGeneral(patch, func(svc *config.ServiceConfig) {
+			persistLocalOverrides(svc, general, applied)
+		})
+	} else {
+		err = executor.PatchGeneral(patch)
 	}
 	if err != nil {
 		render.Status(r, http.StatusInternalServerError)
@@ -821,7 +810,7 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config", "config.patch", "runtime", detail, err)
 		return
 	}
-	if applied != nil && applied.Mode != previousMode {
+	if modeChanged {
 		// Switching rule/global/direct mode only affects new connections;
 		// drop existing ones so mode changes take effect immediately.
 		closeAllActiveConnections()

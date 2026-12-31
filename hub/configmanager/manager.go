@@ -1,6 +1,7 @@
 package configmanager
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -258,17 +259,36 @@ func (m *Manager) EffectiveRaw() *config.RawConfig {
 	return m.lastRaw
 }
 
-// SyncEffectiveRaw re-applies the current service overlay onto the last
-// resolved Clash bytes so diffs and effective previews match runtime PATCHes.
-func (m *Manager) SyncEffectiveRaw() {
-	m.mu.RLock()
-	data := append([]byte(nil), m.lastBytes...)
-	svc := m.service
-	m.mu.RUnlock()
-	if len(data) == 0 {
-		return
+// PatchGeneral serializes the live change, persistence and snapshot publication
+// with full applies. The edit callback only sets fields in the incoming patch.
+func (m *Manager) PatchGeneral(patch func(*config.General), edit func(*config.ServiceConfig)) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	before := executor.SnapshotGeneral()
+	if err := executor.PatchGeneral(patch); err != nil {
+		return err
 	}
-	m.rememberResolved(data, svc)
+	delta := &config.ServiceConfig{}
+	edit(delta)
+	if err := m.updateServiceOverridesLocked(edit, delta); err != nil {
+		if rollbackErr := executor.RestoreGeneral(before); rollbackErr != nil {
+			return fmt.Errorf("%w (rollback runtime config failed: %v)", err, rollbackErr)
+		}
+		return err
+	}
+	return nil
+}
+
+// Called with m.mu held. Published snapshots are immutable, including those
+// referenced by unconsumed previews.
+func (m *Manager) applyRuntimeDeltaLocked(delta *config.ServiceConfig) {
+	if m.lastRaw != nil && delta != nil {
+		raw := *m.lastRaw
+		delta.ApplyRuntimeOverrides(&raw)
+		m.lastRaw = &raw
+	}
 }
 
 func (m *Manager) rememberResolved(data []byte, svc *config.ServiceConfig) {
@@ -723,6 +743,10 @@ func (m *Manager) UpdateServiceOverrides(update func(*config.ServiceConfig)) err
 	}
 	m.serviceMu.Lock()
 	defer m.serviceMu.Unlock()
+	return m.updateServiceOverridesLocked(update, nil)
+}
+
+func (m *Manager) updateServiceOverridesLocked(update func(*config.ServiceConfig), delta *config.ServiceConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.service == nil {
@@ -741,6 +765,7 @@ func (m *Manager) UpdateServiceOverrides(update func(*config.ServiceConfig)) err
 	}
 	m.service = clone
 	m.serviceFromFile = true
+	m.applyRuntimeDeltaLocked(delta)
 	return nil
 }
 
@@ -854,65 +879,113 @@ func (m *Manager) applyActive(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("active config source %q not found", svc.ActiveConfigSource)
 	}
-	return m.loadSource(ctx, svc, src, applier, id, true, true)
+	_, err := m.loadSource(ctx, svc, src, applier, id, forceReload)
+	return err
 }
 
-// RefreshSource fetches/reads the named source and applies it if it is active.
+type loadMode int
+
+const (
+	autoRefresh loadMode = iota
+	manualRefresh
+	forceReload
+)
+
+// RefreshSource fetches/reads the named source and applies it if needed.
 func (m *Manager) RefreshSource(ctx context.Context, name string) error {
-	return m.refreshSource(ctx, name, "")
+	_, err := m.refreshSource(ctx, name, "", autoRefresh)
+	return err
 }
 
 func (m *Manager) RefreshPreview(ctx context.Context, name, id string) error {
-	m.serviceMu.Lock()
-	defer m.serviceMu.Unlock()
-	return m.refreshSource(ctx, name, id)
+	_, err := m.RefreshPreviewWithResult(ctx, name, id)
+	return err
 }
 
-func (m *Manager) refreshSource(ctx context.Context, name, id string) error {
+// RefreshPreviewWithResult reports whether this request actually replaced the
+// running configuration. Only a replacement requires closing connections.
+func (m *Manager) RefreshPreviewWithResult(ctx context.Context, name, id string) (bool, error) {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	return m.refreshSource(ctx, name, id, manualRefresh)
+}
+
+func (m *Manager) refreshSource(ctx context.Context, name, id string, mode loadMode) (bool, error) {
 	if m.explicit {
-		return fmt.Errorf("%w: refresh %q", ErrExplicitMode, name)
+		return false, fmt.Errorf("%w: refresh %q", ErrExplicitMode, name)
 	}
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	m.mu.RLock()
 	svc, applier := m.service, m.applier
 	m.mu.RUnlock()
 	src, ok := svc.FindSource(name)
 	if !ok {
-		return fmt.Errorf("config source %q not found", name)
+		return false, fmt.Errorf("config source %q not found", name)
 	}
-	return m.loadSource(ctx, svc, src, applier, id, svc.ActiveConfigSource == name, false)
+	return m.loadSource(ctx, svc, src, applier, id, mode)
 }
 
-func (m *Manager) loadSource(ctx context.Context, svc *config.ServiceConfig, src *config.ConfigSource, applier Applier, id string, active, allowFallback bool) error {
-	p, err := m.readSource(ctx, src, id, allowFallback, false)
-	if ctx.Err() != nil {
-		return ctx.Err()
+// An HTTP 304 only compares against disk. Temporary YAML, local fallback and
+// saved overrides can all differ from what is currently running.
+func (m *Manager) matchesRunningSource(name string, data []byte, svc *config.ServiceConfig) bool {
+	m.mu.RLock()
+	current := m.lastRaw
+	same := m.currentSource == name && !m.resolveOnResume && bytes.Equal(data, m.lastBytes)
+	m.mu.RUnlock()
+	if !same || current == nil {
+		return false
 	}
+	raw, err := config.UnmarshalRawConfig(data)
+	if err != nil {
+		return false
+	}
+	svc.ApplyToRaw(raw)
+	return reflect.DeepEqual(raw, current)
+}
+
+func (m *Manager) loadSource(ctx context.Context, svc *config.ServiceConfig, src *config.ConfigSource, applier Applier, id string, mode loadMode) (bool, error) {
+	p, err := m.readSource(ctx, src, id, mode == forceReload, false)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	applied := false
 	if err == nil {
-		if active {
-			err = m.applyWithRemoteCache(src, svc, applier, p.data, p.meta, src.Type == config.ConfigSourceRemote && p.fallback == nil)
-		} else if src.Type == config.ConfigSourceRemote {
-			if err = validateResolvedConfig(p.data, svc); err == nil {
-				err = configsource.WriteRemoteCache(m.homeDir, src.Name, p.data, p.meta)
+		remote := src.Type == config.ConfigSourceRemote
+		switch {
+		case svc.ActiveConfigSource != src.Name:
+			if remote {
+				if err = validateResolvedConfig(p.data, svc); err == nil {
+					err = configsource.WriteRemoteCache(m.homeDir, src.Name, p.data, p.meta)
+				}
 			}
+		case mode != forceReload && remote && m.matchesRunningSource(src.Name, p.data, svc):
+			err = configsource.UpdateRemoteCheck(m.homeDir, src.Name, p.data, p.meta)
+		default:
+			if mode == manualRefresh {
+				if err := m.BackupBeforeReload(); err != nil {
+					return false, fmt.Errorf("backup before refresh: %w", err)
+				}
+			}
+			err = m.applyWithRemoteCache(src, svc, applier, p.data, p.meta, remote && p.fallback == nil)
+			applied = err == nil
 		}
 	}
 	if err != nil {
 		if !errors.Is(err, ErrPreviewExpired) {
 			m.setError(src.Name, err.Error())
 		}
-		return err
+		return false, err
 	}
-	if active {
+	if applied {
 		m.rememberResolved(p.data, svc)
 		m.setCurrentSource(src.Name)
 	}
 	m.recordSourceLoad(src, p)
-	return nil
+	return applied, nil
 }
 
 func (m *Manager) recordSourceLoad(src *config.ConfigSource, p *preview) {
@@ -950,6 +1023,10 @@ func (m *Manager) activate(ctx context.Context, name, id string, edit *config.Co
 	}
 	m.serviceMu.Lock()
 	defer m.serviceMu.Unlock()
+	return m.activateServiceLocked(ctx, name, id, edit, previous)
+}
+
+func (m *Manager) activateServiceLocked(ctx context.Context, name, id string, edit *config.ConfigSource, previous string) error {
 	m.applyMu.Lock()
 	err := m.activateLocked(ctx, name, id, edit, previous)
 	m.applyMu.Unlock()
@@ -995,6 +1072,11 @@ func (m *Manager) activateLocked(ctx context.Context, name, id string, edit *con
 	src, ok := next.FindSource(name)
 	if !ok {
 		return fmt.Errorf("%w: config source %q not found", ErrInvalidSource, name)
+	}
+	if edit != nil {
+		if err := m.checkLocalPath(next, src); err != nil {
+			return err
+		}
 	}
 	// A combined save must validate the new definition, never fall back to
 	// bytes downloaded using the previous URL, proxy or credentials.
@@ -1071,6 +1153,10 @@ func (m *Manager) activateLocked(ctx context.Context, name, id string, edit *con
 func (m *Manager) UpdateSource(src config.ConfigSource) error {
 	m.serviceMu.Lock()
 	defer m.serviceMu.Unlock()
+	return m.updateSourceLocked(src)
+}
+
+func (m *Manager) updateSourceLocked(src config.ConfigSource) error {
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -1098,6 +1184,10 @@ func (m *Manager) UpdateSource(src config.ConfigSource) error {
 		definitionChanged = true
 	}
 	if err := clone.NormalizeAndValidate(m.homeDir, m.defaultLocalPath); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := m.checkLocalPath(clone, &src); err != nil {
 		m.mu.Unlock()
 		return err
 	}

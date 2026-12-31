@@ -121,6 +121,81 @@ func (m *Manager) ReadSourceContent(name string) (*SourceContent, error) {
 	}
 }
 
+// Prevent newly edited definitions from silently sharing a writable file.
+// Existing service files remain readable even if they contain old aliases.
+func (m *Manager) checkLocalPath(svc *config.ServiceConfig, src *config.ConfigSource) error {
+	if !strings.EqualFold(strings.TrimSpace(src.Type), config.ConfigSourceLocal) {
+		return nil
+	}
+	path := filepath.Clean(config.ResolveSourcePath(m.homeDir, strings.TrimSpace(src.Path)))
+	info, _ := os.Stat(path)
+	for _, other := range svc.ConfigSources {
+		if other.Name == strings.TrimSpace(src.Name) || other.Type != config.ConfigSourceLocal {
+			continue
+		}
+		target := filepath.Clean(config.ResolveSourcePath(m.homeDir, other.Path))
+		otherInfo, _ := os.Stat(target)
+		if path == target || (info != nil && otherInfo != nil && os.SameFile(info, otherInfo)) {
+			return fmt.Errorf("%w: 本地文件已由配置源 %q 使用，请选择独立文件", ErrInvalidSource, other.Name)
+		}
+	}
+	return nil
+}
+
+// CopyLocalSource reserves a new file before publishing the source. The same
+// service lock protects both the original and the optional activation.
+func (m *Manager) CopyLocalSource(ctx context.Context, from string, dst config.ConfigSource, activate bool) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	if activate && m.explicit {
+		return ErrExplicitMode
+	}
+	src, err := m.sourceConfig(from)
+	if err != nil || src.Type != config.ConfigSourceLocal || dst.Type != config.ConfigSourceLocal {
+		return fmt.Errorf("%w: 只能复制本地配置源", ErrInvalidSource)
+	}
+	dst.Name = strings.TrimSpace(dst.Name)
+	dst.Path = strings.TrimSpace(dst.Path)
+	svc := m.Service()
+	if _, exists := svc.FindSource(dst.Name); exists || dst.Name == "" || dst.Path == "" {
+		return fmt.Errorf("%w: 请填写新名称和文件路径", ErrInvalidSource)
+	}
+	path := config.ResolveSourcePath(m.homeDir, dst.Path)
+	if !C.Path.IsSafePath(path) || !C.Path.IsSafePath(config.ResolveSourcePath(m.homeDir, src.Path)) {
+		return fmt.Errorf("%w: 复制路径超出允许范围", ErrInvalidSource)
+	}
+	if err := m.checkLocalPath(svc, &dst); err != nil {
+		return err
+	}
+	data, err := configsource.ReadLocal(m.homeDir, *src)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%w: 目标文件已存在，请选择新路径", ErrInvalidSource)
+	}
+	if err != nil {
+		return err
+	}
+	original, statErr := f.Stat()
+	_, writeErr := f.Write(data)
+	err = errors.Join(statErr, writeErr, f.Close(), ctx.Err())
+	if err == nil {
+		if activate {
+			err = m.activateServiceLocked(ctx, dst.Name, "", &dst, "")
+		} else {
+			err = m.updateSourceLocked(dst)
+		}
+	}
+	if err != nil {
+		if current, statErr := os.Lstat(path); statErr == nil && original != nil && os.SameFile(original, current) {
+			err = errors.Join(err, os.Remove(path))
+		}
+	}
+	return err
+}
+
 // WriteSourceContent validates and atomically saves a local config source file.
 // When apply is true and the source is active, the active config is reapplied.
 func (m *Manager) WriteSourceContent(ctx context.Context, name, content string, apply bool) (*SourceContent, bool, error) {
@@ -147,6 +222,11 @@ func (m *Manager) WriteSourcePreview(ctx context.Context, name, content string, 
 	}
 	if src.Type != config.ConfigSourceLocal {
 		return nil, false, fmt.Errorf("config source %q is remote and read-only; refresh it to update its cached snapshot", name)
+	}
+	// Old service files may still contain aliases created by earlier Web
+	// versions. Require a separate path before editing either through the API.
+	if err := m.checkLocalPath(m.Service(), src); err != nil {
+		return nil, false, err
 	}
 	data := []byte(content)
 	if len(data) == 0 {

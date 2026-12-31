@@ -184,18 +184,24 @@ export function OverviewPage() {
     setBusy(null);
   };
 
-  const toggleProxy = async () => {
+  const toggleProxy = async (retry = false) => {
     if (!proxyControl.data) return;
-    const enabled = proxyControl.data.paused;
+    const enabled = retry || proxyControl.data.paused;
     setBusy('proxy-control');
     try {
       const result = await api.put<ProxyControlStatus>('/configs/proxy', { enabled });
       proxyControl.setData(result);
-      toast(enabled ? '代理已启动' : '代理已暂停，控制面保持在线', enabled ? 'success' : 'info');
+      if (result.failed?.length) {
+        toast('监听失败 ' + result.failed.join('、'), 'error');
+      } else {
+        toast(enabled ? '代理已启动' : '代理已暂停，控制面保持在线', enabled ? 'success' : 'info');
+      }
       connections.refresh();
       healthPoll.refresh();
       summaryPoll.refresh();
     } catch (err) {
+      proxyControl.refresh();
+      healthPoll.refresh();
       toast((err as Error).message || '切换代理状态失败', 'error');
     } finally {
       setBusy(null);
@@ -366,9 +372,19 @@ export function OverviewPage() {
             <div className="proxy-control-text">
               <div className="proxy-control-title">
                 <strong>代理服务</strong>
-                <Badge tone={proxyPaused ? 'warning' : 'success'}>{proxyPaused ? '已暂停' : '运行中'}</Badge>
+                <Badge tone={proxyPaused || proxyControl.data?.failed?.length ? 'warning' : 'success'}>
+                  {proxyPaused ? '已暂停' : proxyControl.data?.status === 'error' ? '监听失败' : proxyControl.data?.failed?.length ? '部分启动' : '运行中'}
+                </Badge>
                 {proxyControl.error && <span className="muted">状态获取失败</span>}
               </div>
+              {!!proxyControl.data?.failed?.length && (
+                <div className="proxy-control-desc">
+                  {proxyControl.data.ready?.length ? '已启动 ' + proxyControl.data.ready.join('、') + '。' : ''}
+                  监听失败 {proxyControl.data.failed.join('、')}。请检查端口和权限。
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={busy !== null}
+                    onClick={() => void toggleProxy(true)}>重试监听</button>
+                </div>
+              )}
               <p className="proxy-control-desc">
                 {proxyPaused
                   ? '代理端口、TUN、现有连接与自动更新已停止。管理页面和手动更新仍可使用。暂停状态会保存在本地配置中，重启后保持暂停；点击「启动代理」后按最新配置恢复。'
@@ -920,7 +936,7 @@ export function OverviewPage() {
       >
         <div className="settings-form">
           <p className="modal-text">
-            确认后会应用预览中的配置并保留本地设置和代理开关状态。重载前会自动备份，应用失败时保留当前运行配置。
+            确认后会应用预览中的配置并保留本地设置和代理开关状态。重载前会自动备份。即使配置未变化，重载成功后也会断开现有连接。应用失败时保留当前运行配置。
           </p>
           {reloadDiffLoading ? (
             <div className="center-loading">

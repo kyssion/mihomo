@@ -19,6 +19,7 @@ LABEL org.opencontainers.image.source="https://github.com/MetaCubeX/mihomo"
 
 RUN apk add --no-cache ca-certificates tzdata iptables
 
+ENV CLASH_HOME_DIR=/root/.config/mihomo
 VOLUME ["/root/.config/mihomo/"]
 
 COPY --from=builder /mihomo-config/ /root/.config/mihomo/

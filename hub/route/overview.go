@@ -12,14 +12,12 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
-	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/hub/configmanager"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/hub/redact"
-	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 
@@ -451,9 +449,7 @@ func buildHealthReport() HealthReport {
 	}
 
 	// Network / listeners / TUN / DNS diagnostics
-	paused := executor.ProxyPaused()
-	tunState := listener.GetTunConf()
-	ports := listener.GetPorts()
+	paused, ports, tunState, dnsRunning := executor.NetworkState()
 	bind := portBindAddress(raw)
 	portSpecs := []struct {
 		name    string
@@ -469,7 +465,7 @@ func buildHealthReport() HealthReport {
 	}
 	network := NetworkDiagnostics{ProxyPaused: paused}
 	network.DNSListen = raw.DNS.Listen
-	network.DNSRunning = resolver.DefaultResolver != nil
+	network.DNSRunning = dnsRunning
 	network.TunDesired = raw.Tun.Enable
 	network.TunEnabled = !paused && tunState.Enable
 	network.TunStack = raw.Tun.Stack.String()
@@ -613,7 +609,7 @@ func buildHealthReport() HealthReport {
 			strings.Join(ruleCheck.MissingTargets, ","), "#/rules", nil)
 	}
 	report.RuleCheck = ruleCheck
-	if raw.DNS.Enable && resolver.DefaultResolver == nil && !paused {
+	if raw.DNS.Enable && !dnsRunning && !paused {
 		addWarning("warning", "dns", "DNS 解析器未初始化",
 			"DNS 已在配置中启用，但当前解析器未就绪，请检查 DNS 配置或查看日志", "dns", "#/dns", nil)
 	}

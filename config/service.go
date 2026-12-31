@@ -507,7 +507,12 @@ func (svc *ServiceConfig) ApplyToRaw(raw *RawConfig) {
 	raw.ExternalDohServer = svc.ExternalDohServer
 	raw.Secret = svc.Secret
 	raw.TLS = svc.TLS
+	svc.ApplyRuntimeOverrides(raw)
+}
 
+// ApplyRuntimeOverrides changes only the explicitly supplied runtime settings.
+// A sparse patch must leave the control plane and unrelated overrides intact.
+func (svc *ServiceConfig) ApplyRuntimeOverrides(raw *RawConfig) {
 	if !svc.followsSource("mode") && svc.Mode != nil {
 		raw.Mode = *svc.Mode
 	}

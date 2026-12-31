@@ -223,6 +223,19 @@ func WriteRemoteCache(homeDir, name string, data []byte, meta RemoteMeta) error 
 	if err := writeFileAtomic(SnapshotPath(homeDir, name), data, 0o600); err != nil {
 		return err
 	}
+	return writeRemoteMeta(homeDir, name, meta)
+}
+
+// UpdateRemoteCheck preserves an identical snapshot while updating validators
+// and check times. Repair missing or damaged cache data from the verified bytes.
+func UpdateRemoteCheck(homeDir, name string, data []byte, meta RemoteMeta) error {
+	if _, old, err := ReadRemoteCache(homeDir, name); err != nil || old.SHA256 != meta.SHA256 {
+		return WriteRemoteCache(homeDir, name, data, meta)
+	}
+	return writeRemoteMeta(homeDir, name, meta)
+}
+
+func writeRemoteMeta(homeDir, name string, meta RemoteMeta) error {
 	metaBuf, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err

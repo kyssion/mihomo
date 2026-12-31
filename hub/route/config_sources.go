@@ -185,7 +185,7 @@ func validateServiceOverrides(update *serviceOverridesUpdate) error {
 	if update == nil {
 		return errors.New("nil service override request")
 	}
-	if update.RoutingMark != nil && (*update.RoutingMark < 0 || *update.RoutingMark > 4294967295) {
+	if update.RoutingMark != nil && uint64(*update.RoutingMark) > math.MaxUint32 {
 		return errors.New("routing-mark must be between 0 and 4294967295")
 	}
 	if update.KeepAliveIdle != nil && (*update.KeepAliveIdle < 0 || *update.KeepAliveIdle > 2147483647) {
@@ -198,13 +198,13 @@ func validateServiceOverrides(update *serviceOverridesUpdate) error {
 		return errors.New("geo-update-interval must be between 1 and 2147483647")
 	}
 	if update.DNS != nil {
-		if update.DNS.IPv6Timeout > 4294967295 {
+		if update.DNS.IPv6Timeout > math.MaxUint32 {
 			return errors.New("dns.ipv6-timeout is out of range")
 		}
 		if update.DNS.FakeIPTTL < 0 || update.DNS.FakeIPTTL > 2147483647 {
 			return errors.New("dns.fake-ip-ttl must be between 0 and 2147483647")
 		}
-		if update.DNS.ListenRoutingMark < 0 || update.DNS.ListenRoutingMark > 4294967295 {
+		if uint64(update.DNS.ListenRoutingMark) > math.MaxUint32 {
 			return errors.New("dns.listen-routing-mark must be between 0 and 4294967295")
 		}
 		if update.DNS.CacheMaxSize < 0 || update.DNS.CacheMaxSize > 2147483647 {
@@ -486,7 +486,7 @@ func updateServiceConfig(w http.ResponseWriter, r *http.Request) {
 			svc.ExternalController = strings.TrimSpace(*update.ExternalController)
 		}
 		if update.ExternalControllerRoutingMark != nil {
-			if *update.ExternalControllerRoutingMark < 0 || *update.ExternalControllerRoutingMark > 4294967295 {
+			if uint64(*update.ExternalControllerRoutingMark) > math.MaxUint32 {
 				return errors.New("external-controller-routing-mark must be between 0 and 4294967295")
 			}
 			svc.ExternalControllerRoutingMark = *update.ExternalControllerRoutingMark
@@ -593,27 +593,33 @@ func updateConfigSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	src.Name = name
-	if r.URL.Query().Get("activate") == "true" {
-		if err := m.SaveAndActivateSource(r.Context(), src, r.URL.Query().Get("previous")); err != nil {
-			status := http.StatusBadGateway
-			if errors.Is(err, configmanager.ErrInvalidSource) {
-				status = http.StatusBadRequest
-			}
-			render.Status(r, status)
-			render.JSON(w, r, newError(err.Error()))
-			recordAudit(r, "config-source", "config-source.activate", name, "保存配置源并激活失败", err)
-			return
+	activate := r.URL.Query().Get("activate") == "true"
+	copyFrom := r.URL.Query().Get("copyFrom")
+	var err error
+	var action, detail string
+	switch {
+	case copyFrom != "":
+		action, detail = "config-source.copy", "复制本地配置源 "+copyFrom
+		err = m.CopyLocalSource(r.Context(), copyFrom, src, activate)
+	case activate:
+		action, detail = "config-source.activate", "保存配置源并激活"
+		err = m.SaveAndActivateSource(r.Context(), src, r.URL.Query().Get("previous"))
+	default:
+		action, detail = "config-source.update", "类型: "+src.Type
+		err = m.UpdateSource(src)
+	}
+	recordAudit(r, "config-source", action, name, detail, err)
+	if err != nil {
+		status := http.StatusBadRequest
+		if activate && !errors.Is(err, configmanager.ErrInvalidSource) {
+			status = http.StatusBadGateway
 		}
+		render.Status(r, status)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
+	if activate {
 		closeAllActiveConnections()
-		recordAudit(r, "config-source", "config-source.activate", name, "保存配置源并激活", nil)
-	} else {
-		if err := m.UpdateSource(src); err != nil {
-			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, newError(err.Error()))
-			recordAudit(r, "config-source", "config-source.update", name, "更新配置源失败", err)
-			return
-		}
-		recordAudit(r, "config-source", "config-source.update", name, "类型: "+src.Type, nil)
 	}
 	render.JSON(w, r, render.M{"status": "ok"})
 }
@@ -677,17 +683,8 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
-	active := false
-	if svc := m.Service(); svc != nil && svc.ActiveConfigSource == name {
-		active = true
-		if err := m.BackupBeforeReload(); err != nil {
-			render.Status(r, http.StatusInternalServerError)
-			render.JSON(w, r, newError(err.Error()))
-			recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源前备份失败", err)
-			return
-		}
-	}
-	if err := m.RefreshPreview(ctx, name, r.URL.Query().Get("preview")); err != nil {
+	applied, err := m.RefreshPreviewWithResult(ctx, name, r.URL.Query().Get("preview"))
+	if err != nil {
 		status := http.StatusBadGateway
 		if errors.Is(err, configmanager.ErrExplicitMode) || errors.Is(err, configmanager.ErrPreviewExpired) {
 			status = http.StatusConflict
@@ -697,13 +694,13 @@ func refreshConfigSource(w http.ResponseWriter, r *http.Request) {
 		recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源失败", err)
 		return
 	}
-	if active {
+	if applied {
 		// Manual refresh of the active source applies a new config; close old
 		// connections so they don't keep using the previous nodes/rules.
 		closeAllActiveConnections()
 	}
 	recordAudit(r, "config-source", "config-source.refresh", name, "刷新配置源", nil)
-	render.JSON(w, r, render.M{"status": "ok", "source": name})
+	render.JSON(w, r, render.M{"status": "ok", "source": name, "applied": applied})
 }
 
 func getConfigSourceContent(w http.ResponseWriter, r *http.Request) {

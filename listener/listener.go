@@ -489,6 +489,7 @@ func ReCreateMixed(port int, tunnel C.Tunnel) {
 	mixedUDPLister, err = socks.NewUDP(addr, tunnel)
 	if err != nil {
 		mixedListener.Close()
+		mixedListener = nil
 		return
 	}
 
@@ -631,11 +632,13 @@ func PatchInboundListeners(newListenerMap map[string]C.InboundListener, tunnel C
 		if oldListener, ok := inboundListeners[name]; ok {
 			if !oldListener.Config().Equal(newListener.Config()) {
 				_ = oldListener.Close()
+				delete(inboundListeners, name)
 			} else {
 				continue
 			}
 		}
 		if err := newListener.Listen(tunnel); err != nil {
+			_ = newListener.Close()
 			log.Errorln("Listener %s listen err: %s", name, err.Error())
 			continue
 		}
@@ -650,6 +653,24 @@ func PatchInboundListeners(newListenerMap map[string]C.InboundListener, tunnel C
 			}
 		}
 	}
+}
+
+// InboundListening reports successful registrations, including after a failed
+// replacement. A port owned by a different process does not count.
+func InboundListening(name string) bool {
+	inboundMux.Lock()
+	defer inboundMux.Unlock()
+	return inboundListeners[name] != nil
+}
+
+func TunnelListening(cfg LC.Tunnel, network string) bool {
+	tunnelMux.Lock()
+	defer tunnelMux.Unlock()
+	key := fmt.Sprintf("%s/%s/%s", cfg.Address, cfg.Target, cfg.Proxy)
+	if network == "tcp" {
+		return tunnelTCPListeners[key] != nil
+	}
+	return tunnelUDPListeners[key] != nil
 }
 
 // GetPorts return the ports of proxy servers

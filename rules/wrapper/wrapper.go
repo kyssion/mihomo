@@ -9,6 +9,7 @@ import (
 
 type RuleWrapper struct {
 	C.Rule
+	key       string
 	disabled  atomic.Bool
 	hitCount  atomic.Uint64
 	hitAt     atomicTime

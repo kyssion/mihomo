@@ -285,3 +285,80 @@ func TestCloneGeneralPreservesInboundConfig(t *testing.T) {
 		t.Fatal("cloneGeneral did not deep copy slices")
 	}
 }
+
+// Mixed binds TCP and UDP on the same port. A free TCP port alone may
+// already be in use by an unrelated UDP test.
+func reserveMixedPort(t *testing.T) (net.Listener, net.PacketConn) {
+	t.Helper()
+	for i := 0; i < 20; i++ {
+		tcp, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		udp, err := net.ListenPacket("udp", tcp.Addr().String())
+		if err == nil {
+			t.Cleanup(func() {
+				_ = tcp.Close()
+				_ = udp.Close()
+			})
+			return tcp, udp
+		}
+		_ = tcp.Close()
+	}
+	t.Fatal("could not reserve both transports")
+	return nil, nil
+}
+
+func TestResumeBusyPortAndRetry(t *testing.T) {
+	for _, network := range []string{"tcp", "udp", "partial"} {
+		t.Run(network, func(t *testing.T) {
+			SetProxyEnabledInitial(false)
+			t.Cleanup(func() {
+				_ = SetProxyEnabled(false)
+				SetProxyEnabledInitial(true)
+				mux.Lock()
+				currentConfig = nil
+				mux.Unlock()
+			})
+			tcp, udp := reserveMixedPort(t)
+			port := tcp.Addr().(*net.TCPAddr).Port
+			release := tcp.Close
+			if network == "udp" {
+				_ = tcp.Close()
+				release = udp.Close
+			} else {
+				_ = udp.Close()
+			}
+			cfg := parseTestConfig(t, port, "rule")
+			if network == "partial" {
+				cfg.General.Port = freePort(t)
+			}
+			ApplyConfig(cfg, true)
+			err := SetProxyEnabled(true)
+			status := GetProxyStatus()
+			if network == "partial" {
+				if err != nil || status.Status != "partial" || len(status.Failed) != 1 || len(status.Ready) != 1 {
+					t.Fatalf("expected one running port and one blocked: %+v, %v", status, err)
+				}
+				if err := PatchGeneral(func(g *config.General) { g.IPv6 = true }); err != nil {
+					t.Fatal(err)
+				}
+				if SnapshotGeneral().MixedPort != port {
+					t.Fatal("unrelated patch lost failed port")
+				}
+			} else if err == nil || !status.Paused || status.Enabled {
+				t.Fatalf("failed startup did not roll back: %+v, %v", status, err)
+			}
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetProxyEnabled(true); err != nil {
+				t.Fatal(err)
+			}
+			if s := GetProxyStatus(); s.Status != "ok" || !s.Enabled || len(s.Failed) > 0 {
+				t.Fatalf("retry failed: %+v", s)
+			}
+			assertPortListening(t, port, true)
+		})
+	}
+}

@@ -3,6 +3,9 @@ package executor
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/proxystate"
@@ -23,6 +26,77 @@ func ProxyPaused() bool {
 	mux.Lock()
 	defer mux.Unlock()
 	return proxyPaused
+}
+
+// ProxyStatus distinguishes a running control plane from working proxy
+// listeners. An empty list is valid for configurations without inbounds.
+type ProxyStatus struct {
+	Enabled bool     `json:"enabled"`
+	Paused  bool     `json:"paused"`
+	Status  string   `json:"status"`
+	Ready   []string `json:"ready,omitempty"`
+	Failed  []string `json:"failed,omitempty"`
+}
+
+func GetProxyStatus() ProxyStatus {
+	mux.Lock()
+	defer mux.Unlock()
+	return proxyStatusLocked()
+}
+
+func proxyStatusLocked() ProxyStatus {
+	status := ProxyStatus{Enabled: !proxyPaused, Paused: proxyPaused, Status: "ok"}
+	if proxyPaused || currentConfig == nil || currentConfig.General == nil {
+		return status
+	}
+	add := func(name string, ready bool) {
+		if ready {
+			status.Ready = append(status.Ready, name)
+		} else {
+			status.Failed = append(status.Failed, name)
+		}
+	}
+	port := func(name string, requested, actual int) {
+		if requested != 0 {
+			add(fmt.Sprintf("%s:%d", name, requested), requested == actual)
+		}
+	}
+	g := currentConfig.General
+	ports := listener.GetPorts()
+	port("HTTP", g.Port, ports.Port)
+	port("SOCKS", g.SocksPort, ports.SocksPort)
+	port("Mixed", g.MixedPort, ports.MixedPort)
+	port("Redir", g.RedirPort, ports.RedirPort)
+	port("TProxy", g.TProxyPort, ports.TProxyPort)
+	if g.Tun.Enable {
+		add("TUN", listener.GetTunConf().Enable)
+	}
+	if g.TuicServer.Enable {
+		add("TUIC", listener.GetTuicConf().Enable)
+	}
+	if g.ShadowSocksConfig != "" {
+		add("Shadowsocks", ports.ShadowSocksConfig != "")
+	}
+	if g.VmessConfig != "" {
+		add("VMess", ports.VmessConfig != "")
+	}
+	for name := range currentConfig.Listeners {
+		add(name, listener.InboundListening(name))
+	}
+	for _, t := range currentConfig.Tunnels {
+		for _, network := range t.Network {
+			add(network+"/"+t.Address, listener.TunnelListening(t, network))
+		}
+	}
+	sort.Strings(status.Ready)
+	sort.Strings(status.Failed)
+	if len(status.Failed) > 0 {
+		status.Status = "partial"
+		if len(status.Ready) == 0 {
+			status.Status = "error"
+		}
+	}
+	return status
 }
 
 // SetProxyEnabledInitial sets the initial proxy state before any config is
@@ -63,23 +137,38 @@ func pauseProxyLocked() error {
 }
 
 func resumeProxyLocked() error {
-	if !proxyPaused {
+	if !proxyPaused && len(proxyStatusLocked().Failed) == 0 {
 		return nil
 	}
 	if currentConfig == nil || currentConfig.General == nil {
 		return errors.New("configuration is not initialized")
 	}
 	cfg := currentConfig
-	proxyPaused = false
-	updateDNS(cfg.DNS, cfg.General.IPv6)
-	tunnel.OnInnerLoading()
-	loadProvider(cfg.Providers, true)
-	loadProvider(cfg.RuleProviders, true)
-	updateNTP(cfg.NTP)
+	resuming := proxyPaused
+	if resuming {
+		proxyPaused = false
+		updateDNS(cfg.DNS, cfg.General.IPv6)
+		tunnel.OnInnerLoading()
+		loadProvider(cfg.Providers, true)
+		loadProvider(cfg.RuleProviders, true)
+		updateNTP(cfg.NTP)
+	}
 	updateListeners(cfg.General, cfg.Listeners, true)
 	updateTun(cfg.General)
-	updateIPTables(cfg)
 	updateTunnels(cfg.Tunnels)
+	status := proxyStatusLocked()
+	if status.Status == "error" {
+		if resuming {
+			_ = pauseProxyLocked()
+		}
+		return fmt.Errorf("无法启动监听 %s，请检查端口占用和权限", strings.Join(status.Failed, ", "))
+	}
+	if cfg.General.TProxyPort == 0 || listener.GetPorts().TProxyPort == cfg.General.TProxyPort {
+		updateIPTables(cfg)
+	}
+	if !resuming {
+		return nil
+	}
 	tunnel.OnRunning()
 	proxystate.SetPaused(false)
 	updater.RegisterGeoUpdater()
@@ -130,7 +219,8 @@ func PatchGeneral(patch func(general *config.General)) error {
 		return errors.New("configuration is not initialized")
 	}
 	general := getGeneralRuntime()
-	if proxyPaused {
+	if proxyPaused || len(proxyStatusLocked().Failed) > 0 {
+		// A failed bind must not erase the desired port on unrelated patches.
 		applyPausedGeneral(general, currentConfig.General)
 	}
 	patch(general)

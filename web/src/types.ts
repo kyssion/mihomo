@@ -583,6 +583,9 @@ export interface FakeIPResponse {
 }
 
 export interface ProxyControlStatus {
+  status?: 'ok' | 'partial' | 'error';
+  ready?: string[];
+  failed?: string[];
   enabled: boolean;
   paused: boolean;
 }

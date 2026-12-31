@@ -17,6 +17,8 @@ import (
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	LC "github.com/metacubex/mihomo/listener/config"
+
+	"golang.org/x/exp/slices"
 )
 
 const diffSampleLimit = 20
@@ -410,6 +412,9 @@ func diffNamedMaps(fromList, toList []map[string]any) NamedListDiff {
 				}
 			}
 		}
+	}
+	if diff.AddedCount == 0 && diff.RemovedCount == 0 {
+		diff.Reordered = !slices.Equal(fromNames, toNames)
 	}
 	return diff
 }

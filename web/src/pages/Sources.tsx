@@ -22,6 +22,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, withPreview, setSecret } from '../lib/api';
+import { localCopyPath } from '../lib/sourceCopy';
 import { usePoll } from '../lib/hooks';
 import {
   classNames,
@@ -50,6 +51,7 @@ import type {
 } from '../types';
 
 interface SourceForm {
+  copyFrom?: SourceStatus;
   name: string;
   type: 'local' | 'remote';
   path: string;
@@ -293,7 +295,12 @@ export function SourcesPage() {
       candidate = `${src.name}-copy-${suffix++}`;
     }
     setEditingName(null);
-    setForm({ ...formFromSource(src), name: candidate, activate: false });
+    const copy = { ...formFromSource(src), name: candidate, activate: false };
+    if (src.type === 'local') {
+      copy.copyFrom = src;
+      copy.path = localCopyPath(src.path ?? '', sources.map((item) => item.path));
+    }
+    setForm(copy);
     setTestResult(null);
     setSourceModalOpen(true);
   };
@@ -352,6 +359,7 @@ export function SourcesPage() {
     try {
       const previous = editingName && name !== editingName ? editingName : null;
       const query = new URLSearchParams();
+      if (form.copyFrom) query.set('copyFrom', form.copyFrom.name);
       if (form.activate) {
         query.set('activate', 'true');
         if (previous) query.set('previous', previous);
@@ -361,7 +369,7 @@ export function SourcesPage() {
         setEditingName(name);
       }
       const path = `/config-sources/${encodeURIComponent(name)}`;
-      await api.put(form.activate ? `${path}?${query}` : path, source);
+      await api.put(query.size ? `${path}?${query}` : path, source);
       toast(form.activate ? `配置源 ${name} 已保存并启用` : `配置源 ${name} 已保存`, 'success');
       setSourceModalOpen(false);
       setTestResult(null);
@@ -388,6 +396,7 @@ export function SourcesPage() {
   const testSourceConnection = async () => {
     const source = buildSourcePayload(form.name.trim() || 'test');
     if (!source) return;
+    if (form.copyFrom) source.path = form.copyFrom.path;
     setTestLoading(true);
     setTestResult(null);
     try {
@@ -485,8 +494,12 @@ export function SourcesPage() {
     if (fromModal) setRefreshError('');
     try {
       const path = `/config-sources/${encodeURIComponent(name)}/refresh`;
-      await api.post(fromModal ? withPreview(path, refreshDiff?.previewId ?? '') : path);
-      toast(`配置源 ${name} 已刷新`, 'success');
+      const result = await api.post<{ applied: boolean }>(fromModal ? withPreview(path, refreshDiff?.previewId ?? '') : path);
+      if (fromModal && result.applied === false) {
+        toast('订阅未变化，保留现有连接', 'info');
+      } else {
+        toast(`配置源 ${name} 已刷新`, 'success');
+      }
       if (fromModal) setRefreshConfirmTarget(null);
       poll.refresh();
       if (fromModal) await refreshConfig();
@@ -1115,7 +1128,7 @@ export function SourcesPage() {
 
       <Modal
         open={sourceModalOpen}
-        title={editingName ? `编辑配置源：${editingName}` : '添加配置源'}
+        title={form.copyFrom ? '复制本地配置源' : editingName ? `编辑配置源：${editingName}` : '添加配置源'}
         onClose={() => {
           if (busy !== 'save-source') {
             setSourceModalOpen(false);
@@ -1155,6 +1168,7 @@ export function SourcesPage() {
               <select
                 className="select"
                 value={form.type}
+                disabled={!!form.copyFrom}
                 onChange={(event) => setForm({ ...form, type: event.target.value as SourceForm['type'] })}
               >
                 <option value="remote">remote - 远程 Clash 订阅 URL</option>
@@ -1163,7 +1177,9 @@ export function SourcesPage() {
             </Field>
           </div>
           {form.type === 'local' ? (
-            <Field label="本地文件路径" hint="相对于 home 目录或 home 目录/安全路径内的绝对路径">
+            <Field label={form.copyFrom ? '副本文件路径' : '本地文件路径'} hint={form.copyFrom
+              ? '保存时将原文件复制到新路径。已有文件不会被覆盖，校验时读取原文件。'
+              : '相对于 home 目录或 home 目录/安全路径内的绝对路径'}>
               <input
                 className="input mono"
                 value={form.path}
@@ -1492,7 +1508,7 @@ export function SourcesPage() {
 
       <Modal
         open={refreshConfirmTarget !== null}
-        title="重新加载当前配置源"
+        title="刷新当前配置源"
         onClose={() => {
           if (busy !== `refresh:${refreshConfirmTarget}`) setRefreshConfirmTarget(null);
         }}
@@ -1515,18 +1531,18 @@ export function SourcesPage() {
               }}
             >
               {busy === `refresh:${refreshConfirmTarget}` ? <Spinner size={14} /> : <RefreshCw size={14} />}
-              确认重新加载
+              确认刷新
             </button>
           </>
         }
       >
         <div className="settings-form">
           <p className="modal-text">
-            确定重新加载当前生效的配置源 <strong>{refreshConfirmTarget}</strong> 吗？确认后会应用本次预览的内容。
+            确定刷新配置源 <strong>{refreshConfirmTarget}</strong> 吗？订阅内容和生效设置均未改变时会保留现有连接。
           </p>
           <div className="hint-line">
             <AlertTriangle size={14} />
-            <span>重新加载前会自动备份当前配置；解析或应用失败时当前运行配置保持不变。</span>
+            <span>需要应用配置时会先自动备份，成功后断开现有连接。需要强制重载时，请使用概览页的「重载配置源」。</span>
           </div>
           {refreshDiffLoading ? (
             <div className="center-loading">
@@ -1546,7 +1562,7 @@ export function SourcesPage() {
           )}
           {refreshError && (
             <div className="form-error">
-              <AlertTriangle size={14} /> 重新加载失败：{refreshError}
+              <AlertTriangle size={14} /> 刷新失败：{refreshError}
             </div>
           )}
         </div>
