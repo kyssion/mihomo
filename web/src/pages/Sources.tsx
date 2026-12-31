@@ -22,6 +22,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, withPreview, setSecret } from '../lib/api';
+import { sourceState } from '../lib/sourceState';
 import { localCopyPath } from '../lib/sourceCopy';
 import { usePoll } from '../lib/hooks';
 import {
@@ -205,6 +206,7 @@ export function SourcesPage() {
   const explicit = !!data?.explicit;
   const sources = data?.sources ?? [];
   const currentSourceName = data?.current ?? '';
+  const activeSource = sources.find((src) => src.active);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -352,6 +354,10 @@ export function SourcesPage() {
       toast('请输入配置源名称', 'error');
       return;
     }
+    if (!editingName && sources.some((src) => src.name === name)) {
+      toast('配置源名称已存在，请选择其他名称', 'error');
+      return;
+    }
     const source = buildSourcePayload(name);
     if (!source) return;
     setBusy('save-source');
@@ -360,6 +366,7 @@ export function SourcesPage() {
       const previous = editingName && name !== editingName ? editingName : null;
       const query = new URLSearchParams();
       if (form.copyFrom) query.set('copyFrom', form.copyFrom.name);
+      else if (!editingName) query.set('create', 'true');
       if (form.activate) {
         query.set('activate', 'true');
         if (previous) query.set('previous', previous);
@@ -842,7 +849,8 @@ export function SourcesPage() {
           <div className="info-cell">
             <span>当前生效配置源</span>
             <strong>
-              {data?.current || data?.active || '—'}
+              {activeSource?.temporary ? '临时 YAML' : currentSourceName || '—'}
+              {activeSource?.pending && !explicit && <Badge tone="warning">有待应用的更改</Badge>}
               {data?.explicit && <Badge tone="warning">CLI 覆盖模式</Badge>}
             </strong>
           </div>
@@ -932,6 +940,7 @@ export function SourcesPage() {
         ) : (
           <div className="source-list">
             {sources.map((src) => {
+              const state = sourceState(src, currentSourceName, explicit);
               const isRemote = src.type === 'remote';
               const isBusy = busy === `activate:${src.name}` || busy === `refresh:${src.name}` || busy === `delete:${src.name}`;
               const sub = parseSubscriptionUserInfo(src['subscription-user-info']);
@@ -939,7 +948,7 @@ export function SourcesPage() {
                 sub && sub.total > 0 ? Math.min(100, Math.round(((sub.upload + sub.download) / sub.total) * 100)) : null;
               const history = src.errorHistory ?? [];
               return (
-                <div key={src.name} className={classNames('source-card', src.active && !explicit && 'source-active')}>
+                <div key={src.name} className={classNames('source-card', state === 'running' && 'source-active')}>
                   <div className="source-head">
                     <div className="source-title-wrap">
                       <span className={classNames('source-icon', isRemote ? 'source-icon-remote' : 'source-icon-local')}>
@@ -949,12 +958,16 @@ export function SourcesPage() {
                         <div className="source-name-row">
                           <h3>{src.name}</h3>
                           <Badge tone={isRemote ? 'accent' : 'info'}>{isRemote ? '远程订阅' : '本地文件'}</Badge>
-                          {src.active && explicit ? (
+                          {state === 'explicit' ? (
                             <Badge tone="warning">CLI 覆盖中（未生效）</Badge>
-                          ) : src.active && currentSourceName && currentSourceName !== src.name ? (
+                          ) : state === 'temporary' ? (
+                            <Badge tone="warning">正在使用临时 YAML</Badge>
+                          ) : state === 'fallback' ? (
                             <Badge tone="warning">已启用 · 当前回退 {currentSourceName}</Badge>
+                          ) : state === 'pending' ? (
+                            <Badge tone="warning">已保存 · 待应用</Badge>
                           ) : (
-                            src.active && (
+                            state === 'running' && (
                               <Badge tone="success">
                                 <CheckCircle2 size={11} /> 当前生效
                               </Badge>
@@ -987,7 +1000,7 @@ export function SourcesPage() {
                       >
                         <FileCode2 size={14} /> 内容
                       </button>
-                      {!src.active && (
+                      {(state === 'inactive' || state === 'pending' || state === 'temporary' || state === 'fallback') && (
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
@@ -996,7 +1009,7 @@ export function SourcesPage() {
                           onClick={() => void openActivateSource(src.name)}
                         >
                           {busy === `activate:${src.name}` ? <Spinner size={14} /> : <Play size={14} />}
-                          启用
+                          {src.active ? '应用' : '启用'}
                         </button>
                       )}
                       <button
@@ -1035,7 +1048,7 @@ export function SourcesPage() {
                         type="button"
                         className="btn btn-danger-ghost btn-sm"
                         disabled={src.active || isBusy || busy !== null}
-                        title={src.active ? '当前生效的配置源不能删除' : '删除配置源'}
+                        title={src.active ? '已选配置源不能删除' : '删除配置源'}
                         onClick={() => setDeleteTarget(src.name)}
                       >
                         <Trash2 size={14} /> 删除
@@ -1357,7 +1370,7 @@ export function SourcesPage() {
             <div className="hint-line">
               <AlertTriangle size={14} />
               <span>
-                保存前会校验完整 YAML 与本地 service.yaml 覆盖配置；保存采用原子写入，并自动把编辑前内容保存到「配置备份与回滚」。{contentIsActive && ' 当前配置源正在生效，可勾选保存后立即重载。'}
+                保存前会校验完整 YAML 与本地 service.yaml 覆盖配置；保存采用原子写入，并自动把编辑前内容保存到「配置备份与回滚」。{contentIsActive && ' 这是已选配置源，可勾选保存后立即重载。'}
               </span>
             </div>
           )}

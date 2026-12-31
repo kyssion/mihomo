@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +54,8 @@ type SourceErrorEntry struct {
 type SourceStatus struct {
 	config.ConfigSource
 	Active               bool               `json:"active"`
+	Pending              bool               `json:"pending,omitempty"`
+	Temporary            bool               `json:"temporary,omitempty"`
 	UpdatedAt            *time.Time         `json:"updatedAt,omitempty"`
 	CheckedAt            *time.Time         `json:"checkedAt,omitempty"`
 	FromCache            bool               `json:"fromCache"`
@@ -94,6 +97,7 @@ type Manager struct {
 	previews         []*preview
 	previewTimer     *time.Timer
 	resolveOnResume  bool
+	temporary        bool
 }
 
 var (
@@ -292,6 +296,10 @@ func (m *Manager) applyRuntimeDeltaLocked(delta *config.ServiceConfig) {
 }
 
 func (m *Manager) rememberResolved(data []byte, svc *config.ServiceConfig) {
+	m.rememberConfig(data, svc, false)
+}
+
+func (m *Manager) rememberConfig(data []byte, svc *config.ServiceConfig, temporary bool) {
 	if len(data) == 0 {
 		return
 	}
@@ -303,6 +311,10 @@ func (m *Manager) rememberResolved(data []byte, svc *config.ServiceConfig) {
 		svc.ApplyToRaw(raw)
 	}
 	m.mu.Lock()
+	m.temporary = temporary
+	if temporary {
+		m.resolveOnResume = false
+	}
 	m.lastBytes = append([]byte(nil), data...)
 	m.lastRaw = raw
 	m.mu.Unlock()
@@ -311,13 +323,7 @@ func (m *Manager) rememberResolved(data []byte, svc *config.ServiceConfig) {
 // SetTemporaryConfig records a temporarily applied Clash YAML so effective
 // previews, diffs and health diagnostics match the running configuration.
 func (m *Manager) SetTemporaryConfig(data []byte) {
-	if len(data) == 0 {
-		return
-	}
-	m.mu.RLock()
-	svc := m.service
-	m.mu.RUnlock()
-	m.rememberResolved(data, svc)
+	m.rememberConfig(data, m.Service(), true)
 }
 
 // ValidateServiceConfig validates candidate service overlays against the last
@@ -769,6 +775,26 @@ func (m *Manager) updateServiceOverridesLocked(update func(*config.ServiceConfig
 	return nil
 }
 
+// EditDisabledRules serializes reading rule indices, persisting stable keys
+// and updating their live wrappers with the publication of new rule sets.
+func (m *Manager) EditDisabledRules(prepare func() ([]string, error), publish func()) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	keys, err := prepare()
+	if err != nil {
+		return err
+	}
+	if err := m.updateServiceOverridesLocked(func(svc *config.ServiceConfig) {
+		svc.DisabledRules = keys
+	}, nil); err != nil {
+		return err
+	}
+	publish()
+	return nil
+}
+
 // SetProxyEnabled toggles the runtime proxy state and persists the preference
 // to service.yaml so restarts keep the same state.
 func (m *Manager) SetProxyEnabled(enabled bool) error {
@@ -893,7 +919,33 @@ const (
 
 // RefreshSource fetches/reads the named source and applies it if needed.
 func (m *Manager) RefreshSource(ctx context.Context, name string) error {
-	_, err := m.refreshSource(ctx, name, "", autoRefresh)
+	if m.explicit {
+		return fmt.Errorf("%w: refresh %q", ErrExplicitMode, name)
+	}
+	m.mu.RLock()
+	before, base := m.service, m.lastRaw
+	m.mu.RUnlock()
+	src, ok := before.FindSource(name)
+	if !ok || src.Type != config.ConfigSourceRemote {
+		_, err := m.refreshSource(ctx, name, "", autoRefresh)
+		return err
+	}
+	// Do not block a rule edit on a subscription download. Recheck the
+	// identity and revision at publication, using the latest disabled keys.
+	p, fetchErr := m.readSource(ctx, src, "", false, false)
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	m.mu.RLock()
+	svc, applier, current := m.service, m.applier, m.lastRaw
+	m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	latest, ok := svc.FindSource(name)
+	if !ok || !reflect.DeepEqual(src, latest) || before.ActiveConfigSource != svc.ActiveConfigSource || base != current {
+		return ErrPreviewExpired
+	}
+	_, err := m.publishSource(ctx, svc, latest, applier, p, fetchErr, autoRefresh)
 	return err
 }
 
@@ -934,7 +986,7 @@ func (m *Manager) refreshSource(ctx context.Context, name, id string, mode loadM
 func (m *Manager) matchesRunningSource(name string, data []byte, svc *config.ServiceConfig) bool {
 	m.mu.RLock()
 	current := m.lastRaw
-	same := m.currentSource == name && !m.resolveOnResume && bytes.Equal(data, m.lastBytes)
+	same := m.currentSource == name && !m.temporary && !m.resolveOnResume && bytes.Equal(data, m.lastBytes)
 	m.mu.RUnlock()
 	if !same || current == nil {
 		return false
@@ -949,6 +1001,11 @@ func (m *Manager) matchesRunningSource(name string, data []byte, svc *config.Ser
 
 func (m *Manager) loadSource(ctx context.Context, svc *config.ServiceConfig, src *config.ConfigSource, applier Applier, id string, mode loadMode) (bool, error) {
 	p, err := m.readSource(ctx, src, id, mode == forceReload, false)
+	return m.publishSource(ctx, svc, src, applier, p, err, mode)
+}
+
+// publishSource runs with applyMu held.
+func (m *Manager) publishSource(ctx context.Context, svc *config.ServiceConfig, src *config.ConfigSource, applier Applier, p *preview, err error, mode loadMode) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -1010,6 +1067,25 @@ func (m *Manager) ActivatePreview(ctx context.Context, name, id string) error {
 }
 
 var ErrInvalidSource = errors.New("invalid source definition")
+var ErrSourceExists = errors.New("配置源名称已存在，请选择其他名称")
+
+// CreateSource checks uniqueness under the same lock as publication, including
+// combined create-and-activate requests from concurrently opened forms.
+func (m *Manager) CreateSource(ctx context.Context, src config.ConfigSource, activate bool) error {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	if activate && m.explicit {
+		return ErrExplicitMode
+	}
+	src.Name = strings.TrimSpace(src.Name)
+	if _, ok := m.Service().FindSource(src.Name); ok {
+		return ErrSourceExists
+	}
+	if activate {
+		return m.activateServiceLocked(ctx, src.Name, "", &src, "")
+	}
+	return m.updateSourceLocked(src)
+}
 
 // SaveAndActivateSource stages the edit (including an optional rename) without
 // publishing it to other readers or invalidating the previous working cache.
@@ -1157,6 +1233,18 @@ func (m *Manager) UpdateSource(src config.ConfigSource) error {
 }
 
 func (m *Manager) updateSourceLocked(src config.ConfigSource) error {
+	// Do not replace a source while a completed refresh is publishing.
+	// Release applyMu before waiting for the old refresh loop to stop.
+	m.applyMu.Lock()
+	err := m.saveSourceLocked(src)
+	m.applyMu.Unlock()
+	if err == nil {
+		m.RestartRefresh()
+	}
+	return err
+}
+
+func (m *Manager) saveSourceLocked(src config.ConfigSource) error {
 	m.mu.Lock()
 	if m.service == nil {
 		m.mu.Unlock()
@@ -1216,7 +1304,6 @@ func (m *Manager) updateSourceLocked(src config.ConfigSource) error {
 			log.Warnln("[ConfigSource] clear cache for changed source %q failed: %s", src.Name, err.Error())
 		}
 	}
-	m.RestartRefresh()
 	return nil
 }
 
@@ -1309,6 +1396,7 @@ func (m *Manager) SourcesStatus() []SourceStatus {
 		lastFromCache[k] = v
 	}
 	nextRefreshAt := m.nextRefreshAt
+	pending, temporary := m.resolveOnResume, m.temporary
 	explicit := m.explicit
 	svc := m.service
 	m.mu.RUnlock()
@@ -1320,6 +1408,8 @@ func (m *Manager) SourcesStatus() []SourceStatus {
 		status := SourceStatus{
 			ConfigSource: src,
 			Active:       src.Name == active,
+			Pending:      src.Name == active && pending,
+			Temporary:    src.Name == active && temporary,
 			FromCache:    lastFromCache[src.Name],
 			LastError:    lastErrors[src.Name],
 		}

@@ -10,53 +10,15 @@ import (
 	"github.com/metacubex/mihomo/log"
 )
 
-var (
-	geoMode        bool
-	geoLoaderName  = "memconservative"
-	geoSiteMatcher = "succinct"
-)
+func Verify(name string) error { return CurrentOptions().Verify(name) }
 
-//  geoLoaderName = "standard"
-
-func GeodataMode() bool {
-	return geoMode
-}
-
-func LoaderName() string {
-	return geoLoaderName
-}
-
-func SiteMatcherName() string {
-	return geoSiteMatcher
-}
-
-func SetGeodataMode(newGeodataMode bool) {
-	geoMode = newGeodataMode
-}
-
-func SetLoader(newLoader string) {
-	if newLoader == "memc" {
-		newLoader = "memconservative"
-	}
-	geoLoaderName = newLoader
-}
-
-func SetSiteMatcher(newMatcher string) {
-	switch newMatcher {
-	case "mph", "hybrid":
-		geoSiteMatcher = "mph"
-	default:
-		geoSiteMatcher = "succinct"
-	}
-}
-
-func Verify(name string) error {
+func (o Options) Verify(name string) error {
 	switch name {
 	case C.GeositeName:
-		_, err := LoadGeoSiteMatcher("CN")
+		_, err := o.LoadGeoSiteMatcher("CN")
 		return err
 	case C.GeoipName:
-		_, err := LoadGeoIPMatcher("CN")
+		_, err := o.LoadGeoIPMatcher("CN")
 		return err
 	default:
 		return fmt.Errorf("not support name")
@@ -67,6 +29,10 @@ var loadGeoSiteMatcherListSF = singleflight.Group[[]*router.Domain]{StoreResult:
 var loadGeoSiteMatcherSF = singleflight.Group[router.DomainMatcher]{StoreResult: true}
 
 func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
+	return CurrentOptions().LoadGeoSiteMatcher(countryCode)
+}
+
+func (o Options) LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 	if countryCode == "" {
 		return nil, fmt.Errorf("country code could not be empty")
 	}
@@ -94,10 +60,12 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 	if !attrs.IsEmpty() {
 		matcherName += "@" + attrs.String()
 	}
-	matcher, err, shared := loadGeoSiteMatcherSF.Do(matcherName, func() (router.DomainMatcher, error) {
+	matcherKey := o.Loader + "\x00" + o.Matcher + "\x00" + matcherName
+	matcher, err, shared := loadGeoSiteMatcherSF.Do(matcherKey, func() (router.DomainMatcher, error) {
 		log.Infoln("Load GeoSite rule: %s", matcherName)
-		domains, err, shared := loadGeoSiteMatcherListSF.Do(listName, func() ([]*router.Domain, error) {
-			geoLoader, err := GetGeoDataLoader(geoLoaderName)
+		listKey := o.Loader + "\x00" + listName
+		domains, err, shared := loadGeoSiteMatcherListSF.Do(listKey, func() ([]*router.Domain, error) {
+			geoLoader, err := GetGeoDataLoader(o.Loader)
 			if err != nil {
 				return nil, err
 			}
@@ -105,7 +73,7 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 		})
 		if err != nil {
 			if !shared {
-				loadGeoSiteMatcherListSF.Forget(listName) // don't store the error result
+				loadGeoSiteMatcherListSF.Forget(listKey) // don't store the error result
 			}
 			return nil, err
 		}
@@ -134,7 +102,7 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 		matcher, err := router.NewDomainMatcher(domains)
 		mph：minimal perfect hash algorithm
 		*/
-		if geoSiteMatcher == "mph" {
+		if o.Matcher == "mph" {
 			return router.NewMphMatcherGroup(domains)
 		} else {
 			return router.NewSuccinctMatcherGroup(domains)
@@ -142,7 +110,7 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 	})
 	if err != nil {
 		if !shared {
-			loadGeoSiteMatcherSF.Forget(matcherName) // don't store the error result
+			loadGeoSiteMatcherSF.Forget(matcherKey) // don't store the error result
 		}
 		return nil, err
 	}
@@ -156,6 +124,10 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 var loadGeoIPMatcherSF = singleflight.Group[router.IPMatcher]{StoreResult: true}
 
 func LoadGeoIPMatcher(country string) (router.IPMatcher, error) {
+	return CurrentOptions().LoadGeoIPMatcher(country)
+}
+
+func (o Options) LoadGeoIPMatcher(country string) (router.IPMatcher, error) {
 	if len(country) == 0 {
 		return nil, fmt.Errorf("country code could not be empty")
 	}
@@ -167,9 +139,10 @@ func LoadGeoIPMatcher(country string) (router.IPMatcher, error) {
 	}
 	country = strings.ToLower(country)
 
-	matcher, err, shared := loadGeoIPMatcherSF.Do(country, func() (router.IPMatcher, error) {
+	matcherKey := o.Loader + "\x00" + country
+	matcher, err, shared := loadGeoIPMatcherSF.Do(matcherKey, func() (router.IPMatcher, error) {
 		log.Infoln("Load GeoIP rule: %s", country)
-		geoLoader, err := GetGeoDataLoader(geoLoaderName)
+		geoLoader, err := GetGeoDataLoader(o.Loader)
 		if err != nil {
 			return nil, err
 		}
@@ -181,7 +154,7 @@ func LoadGeoIPMatcher(country string) (router.IPMatcher, error) {
 	})
 	if err != nil {
 		if !shared {
-			loadGeoIPMatcherSF.Forget(country) // don't store the error result
+			loadGeoIPMatcherSF.Forget(matcherKey) // don't store the error result
 			log.Warnln("Load GeoIP rule: %s", country)
 		}
 		return nil, err

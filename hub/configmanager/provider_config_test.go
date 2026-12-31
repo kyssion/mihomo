@@ -2,6 +2,7 @@ package configmanager
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,43 @@ func TestManagerProviderConfigReadOnlyInExplicitMode(t *testing.T) {
 	}
 	if _, _, err := m.UpdateProviderConfig(context.Background(), "proxy", "main", map[string]any{"type": "http"}); err == nil {
 		t.Fatal("expected explicit mode provider update to be rejected")
+	}
+}
+
+func TestConcurrentProviderEditsPreserveBothChanges(t *testing.T) {
+	m, _ := setupPhase3Manager(t, providerConfigLocalYAML)
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for _, item := range []struct {
+		kind, name string
+		interval   int
+	}{{"proxy", "main", 103}, {"rule", "ruleset", 204}} {
+		item := item
+		info, err := m.GetProviderConfig(item.kind, item.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info.Config["interval"] = item.interval
+		go func() {
+			<-start
+			_, _, err := m.UpdateProviderConfig(context.Background(), item.kind, item.name, info.Config)
+			done <- err
+		}()
+	}
+	close(start)
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	for kind, name := range map[string]string{"proxy": "main", "rule": "ruleset"} {
+		info, err := m.GetProviderConfig(kind, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"proxy": "103", "rule": "204"}[kind]
+		if got := fmt.Sprint(info.Config["interval"]); got != want {
+			t.Errorf("interval for %s: got %s want %s", name, got, want)
+		}
 	}
 }

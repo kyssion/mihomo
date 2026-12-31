@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"sync"
 	"time"
-	_ "unsafe"
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/inbound"
@@ -123,7 +122,8 @@ func applyConfigLocked(cfg *config.Config, force bool) {
 	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders)
 	updateSniffer(cfg.Sniffer)
 	updateHosts(cfg.Hosts)
-	updateGeneral(cfg.General, true)
+	updateGeneral(cfg.General)
+	geodata.SetOptions(cfg.GeoOptions())
 	updateDNS(cfg.DNS, cfg.General.IPv6)
 	if proxyPaused {
 		stopNTP()
@@ -163,14 +163,31 @@ func initInnerTcp() {
 func NetworkState() (paused bool, ports *listener.Ports, tun LC.Tun, dnsRunning bool) {
 	mux.Lock()
 	defer mux.Unlock()
-	return proxyPaused, listener.GetPorts(), listener.GetTunConf(), resolver.DefaultResolver != nil
+	dnsRunning = !proxyPaused && resolver.DefaultResolver != nil
+	if addr := dnsListenAddress(); dnsRunning && addr != "" {
+		tcp, udp := dns.ListenerStatus(addr)
+		dnsRunning = tcp && udp
+	}
+	return proxyPaused, listener.GetPorts(), listener.GetTunConf(), dnsRunning
+}
+
+// A DNS resolver can run without exposing a listening socket.
+func dnsListenAddress() string {
+	if currentConfig == nil || currentConfig.DNS == nil || !currentConfig.DNS.Enable {
+		return ""
+	}
+	addr := currentConfig.DNS.Listen
+	if _, port, err := net.SplitHostPort(addr); err == nil && (port == "0" || port == "") {
+		return ""
+	}
+	return addr
 }
 
 func GetGeneral() *config.General {
 	mux.Lock()
 	defer mux.Unlock()
 	general := getGeneralRuntime()
-	if proxyPaused && currentConfig != nil && currentConfig.General != nil {
+	if currentConfig != nil && currentConfig.General != nil && (proxyPaused || len(proxyStatusLocked().Failed) > 0) {
 		applyPausedGeneral(general, currentConfig.General)
 	}
 	return general
@@ -178,6 +195,12 @@ func GetGeneral() *config.General {
 
 func getGeneralRuntime() *config.General {
 	ports := listener.GetPorts()
+	// These listener accessors expose internal JSON. The form and the
+	// constructors need the original connection URLs on a round trip.
+	if currentConfig != nil && currentConfig.General != nil {
+		ports.ShadowSocksConfig = currentConfig.General.ShadowSocksConfig
+		ports.VmessConfig = currentConfig.General.VmessConfig
+	}
 	var authenticator []string
 	if auth := authStore.Default.Authenticator(); auth != nil {
 		authenticator = auth.Users()
@@ -264,6 +287,34 @@ func updateListeners(general *config.General, listeners map[string]C.InboundList
 		return
 	}
 
+	recreateListeners(general)
+}
+
+// Release ports being reassigned before binding any of them. Otherwise a
+// move from e.g. SOCKS to HTTP depends on which protocol is started first.
+func recreateListeners(general *config.General) {
+	old := listener.GetPorts()
+	if old.Port != 0 && old.Port != general.Port {
+		listener.ReCreateHTTP(0, tunnel.Tunnel)
+	}
+	if old.SocksPort != 0 && old.SocksPort != general.SocksPort {
+		listener.ReCreateSocks(0, tunnel.Tunnel)
+	}
+	if old.RedirPort != 0 && old.RedirPort != general.RedirPort {
+		listener.ReCreateRedir(0, tunnel.Tunnel)
+	}
+	if old.TProxyPort != 0 && old.TProxyPort != general.TProxyPort {
+		listener.ReCreateTProxy(0, tunnel.Tunnel)
+	}
+	if old.MixedPort != 0 && old.MixedPort != general.MixedPort {
+		listener.ReCreateMixed(0, tunnel.Tunnel)
+	}
+	if old.ShadowSocksConfig != "" && general.ShadowSocksConfig == "" {
+		listener.ReCreateShadowSocks("", tunnel.Tunnel)
+	}
+	if old.VmessConfig != "" && general.VmessConfig == "" {
+		listener.ReCreateVmess("", tunnel.Tunnel)
+	}
 	listener.ReCreateHTTP(general.Port, tunnel.Tunnel)
 	listener.ReCreateSocks(general.SocksPort, tunnel.Tunnel)
 	listener.ReCreateRedir(general.RedirPort, tunnel.Tunnel)
@@ -383,9 +434,13 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 		return
 	}
 
+	startDNSListeners(c)
+}
+
+func startDNSListeners(c *config.DNS) {
 	lc := inbound.NewListenConfig()
 	lc.SetRouteMark(c.ListenRoutingMark)
-	dns.ReCreateServer(c.Listen, lc, s)
+	dns.ReCreateServer(c.Listen, lc, resolver.DefaultService)
 }
 
 func updateHosts(tree *trie.DomainTrie[resolver.HostValue]) {
@@ -518,22 +573,13 @@ func updateUpdater(cfg *config.Config) {
 	}
 }
 
-//go:linkname temporaryUpdateGeneral github.com/metacubex/mihomo/config.temporaryUpdateGeneral
-func temporaryUpdateGeneral(general *config.General) func() {
-	oldGeneral := GetGeneral()
-	updateGeneral(general, false)
-	return func() {
-		updateGeneral(oldGeneral, false)
-	}
-}
-
-func updateGeneral(general *config.General, logging bool) {
+func updateGeneral(general *config.General) {
 	tunnel.SetMode(general.Mode)
 	tunnel.SetFindProcessMode(general.FindProcessMode)
 	resolver.DisableIPv6 = !general.IPv6
 
 	dialer.SetTcpConcurrent(general.TCPConcurrent)
-	if logging && general.TCPConcurrent {
+	if general.TCPConcurrent {
 		log.Infoln("Use tcp concurrent")
 	}
 
@@ -548,19 +594,12 @@ func updateGeneral(general *config.General, logging bool) {
 
 	dialer.DefaultInterface.Store(general.Interface)
 	dialer.DefaultRoutingMark.Store(int32(general.RoutingMark))
-	if logging && general.RoutingMark > 0 {
+	if general.RoutingMark > 0 {
 		log.Infoln("Use routing mark: %#x", general.RoutingMark)
 	}
 
 	iface.FlushCache()
 
-	geodata.SetGeodataMode(general.GeodataMode)
-	geodata.SetLoader(general.GeodataLoader)
-	geodata.SetSiteMatcher(general.GeositeMatcher)
-	geodata.SetGeoIpUrl(general.GeoXUrl.GeoIp)
-	geodata.SetGeoSiteUrl(general.GeoXUrl.GeoSite)
-	geodata.SetMmdbUrl(general.GeoXUrl.Mmdb)
-	geodata.SetASNUrl(general.GeoXUrl.ASN)
 	mihomoHttp.SetUA(general.GlobalUA)
 	resource.SetETag(general.ETagSupport)
 }

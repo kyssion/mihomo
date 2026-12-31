@@ -28,48 +28,7 @@ var (
 	initGeoSiteMutex sync.Mutex
 	initGeoIPMutex   sync.Mutex
 	initASNMutex     sync.Mutex
-
-	geoIpEnable   atomic.Bool
-	geoSiteEnable atomic.Bool
-	asnEnable     atomic.Bool
-
-	geoIpUrl   string
-	mmdbUrl    string
-	geoSiteUrl string
-	asnUrl     string
 )
-
-func GeoIpUrl() string {
-	return geoIpUrl
-}
-
-func SetGeoIpUrl(url string) {
-	geoIpUrl = url
-}
-
-func MmdbUrl() string {
-	return mmdbUrl
-}
-
-func SetMmdbUrl(url string) {
-	mmdbUrl = url
-}
-
-func GeoSiteUrl() string {
-	return geoSiteUrl
-}
-
-func SetGeoSiteUrl(url string) {
-	geoSiteUrl = url
-}
-
-func ASNUrl() string {
-	return asnUrl
-}
-
-func SetASNUrl(url string) {
-	asnUrl = url
-}
 
 // A disabled cold start parses rules to populate the dashboard. Missing
 // databases must not trigger downloads until the user starts the proxy.
@@ -93,13 +52,13 @@ func deferDownload() error {
 	return nil
 }
 
-func downloadToPath(url string, path string) error {
+func (o Options) downloadToPath(url string, path string) error {
 	if err := deferDownload(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
 	defer cancel()
-	err := downloadToPathWith(ctx, url, path)
+	err := o.downloadToPathWith(ctx, url, path)
 	if err == nil {
 		return nil
 	}
@@ -110,14 +69,14 @@ func downloadToPath(url string, path string) error {
 		return err
 	}
 	log.Warnln("Geodata download via tunnel failed: %s, retrying directly", err.Error())
-	if directErr := downloadToPathWith(ctx, url, path, mihomoHttp.WithDialer(dialer.NewDialer())); directErr != nil {
+	if directErr := o.downloadToPathWith(ctx, url, path, mihomoHttp.WithDialer(dialer.NewDialer())); directErr != nil {
 		return fmt.Errorf("%w (direct retry failed: %v)", err, directErr)
 	}
 	return nil
 }
 
-func downloadToPathWith(ctx context.Context, url string, path string, options ...mihomoHttp.Option) error {
-	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil, options...)
+func (o Options) downloadToPathWith(ctx context.Context, url string, path string, options ...mihomoHttp.Option) error {
+	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, map[string][]string{"User-Agent": {o.UserAgent}}, nil, options...)
 	if err != nil {
 		return err
 	}
@@ -160,20 +119,28 @@ func downloadToPathWith(ctx context.Context, url string, path string, options ..
 	return nil
 }
 
-func InitGeoSite() error {
-	geoSiteEnable.Store(true)
+func InitGeoSite() error { return CurrentOptions().InitGeoSite() }
+
+func (o Options) InitGeoSite() error {
+	// A bad candidate loader must not be mistaken for database corruption.
+	if _, err := GetGeoDataLoader(o.Loader); err != nil {
+		return err
+	}
+	if o.Usage != nil {
+		o.Usage.geoSite.Store(true)
+	}
 	initGeoSiteMutex.Lock()
 	defer initGeoSiteMutex.Unlock()
 	if _, err := os.Stat(C.Path.GeoSite()); os.IsNotExist(err) {
 		log.Infoln("Can't find GeoSite.dat, start download")
-		if err := downloadToPath(GeoSiteUrl(), C.Path.GeoSite()); err != nil {
+		if err := o.downloadToPath(o.GeoSiteURL, C.Path.GeoSite()); err != nil {
 			return fmt.Errorf("can't download GeoSite.dat: %s", err.Error())
 		}
 		log.Infoln("Download GeoSite.dat finish")
 		initGeoSite = false
 	}
 	if !initGeoSite {
-		if err := Verify(C.GeositeName); err != nil {
+		if err := o.Verify(C.GeositeName); err != nil {
 			log.Warnln("GeoSite.dat invalid, remove and download: %s", err)
 			if err := deferDownload(); err != nil {
 				return err
@@ -181,7 +148,7 @@ func InitGeoSite() error {
 			if err := os.Remove(C.Path.GeoSite()); err != nil {
 				return fmt.Errorf("can't remove invalid GeoSite.dat: %s", err.Error())
 			}
-			if err := downloadToPath(GeoSiteUrl(), C.Path.GeoSite()); err != nil {
+			if err := o.downloadToPath(o.GeoSiteURL, C.Path.GeoSite()); err != nil {
 				return fmt.Errorf("can't download GeoSite.dat: %s", err.Error())
 			}
 		}
@@ -190,14 +157,21 @@ func InitGeoSite() error {
 	return nil
 }
 
-func InitGeoIP() error {
-	geoIpEnable.Store(true)
+func InitGeoIP() error { return CurrentOptions().InitGeoIP() }
+
+func (o Options) InitGeoIP() error {
+	if o.Usage != nil {
+		o.Usage.geoIP.Store(true)
+	}
 	initGeoIPMutex.Lock()
 	defer initGeoIPMutex.Unlock()
-	if GeodataMode() {
+	if o.Mode {
+		if _, err := GetGeoDataLoader(o.Loader); err != nil {
+			return err
+		}
 		if _, err := os.Stat(C.Path.GeoIP()); os.IsNotExist(err) {
 			log.Infoln("Can't find GeoIP.dat, start download")
-			if err := downloadToPath(GeoIpUrl(), C.Path.GeoIP()); err != nil {
+			if err := o.downloadToPath(o.GeoIPURL, C.Path.GeoIP()); err != nil {
 				return fmt.Errorf("can't download GeoIP.dat: %s", err.Error())
 			}
 			log.Infoln("Download GeoIP.dat finish")
@@ -205,7 +179,7 @@ func InitGeoIP() error {
 		}
 
 		if initGeoIP != 1 {
-			if err := Verify(C.GeoipName); err != nil {
+			if err := o.Verify(C.GeoipName); err != nil {
 				log.Warnln("GeoIP.dat invalid, remove and download: %s", err)
 				if err := deferDownload(); err != nil {
 					return err
@@ -213,7 +187,7 @@ func InitGeoIP() error {
 				if err := os.Remove(C.Path.GeoIP()); err != nil {
 					return fmt.Errorf("can't remove invalid GeoIP.dat: %s", err.Error())
 				}
-				if err := downloadToPath(GeoIpUrl(), C.Path.GeoIP()); err != nil {
+				if err := o.downloadToPath(o.GeoIPURL, C.Path.GeoIP()); err != nil {
 					return fmt.Errorf("can't download GeoIP.dat: %s", err.Error())
 				}
 			}
@@ -224,7 +198,7 @@ func InitGeoIP() error {
 
 	if _, err := os.Stat(C.Path.MMDB()); os.IsNotExist(err) {
 		log.Infoln("Can't find MMDB, start download")
-		if err := downloadToPath(MmdbUrl(), C.Path.MMDB()); err != nil {
+		if err := o.downloadToPath(o.MMDBURL, C.Path.MMDB()); err != nil {
 			return fmt.Errorf("can't download MMDB: %s", err.Error())
 		}
 	}
@@ -238,7 +212,7 @@ func InitGeoIP() error {
 			if err := os.Remove(C.Path.MMDB()); err != nil {
 				return fmt.Errorf("can't remove invalid MMDB: %s", err.Error())
 			}
-			if err := downloadToPath(MmdbUrl(), C.Path.MMDB()); err != nil {
+			if err := o.downloadToPath(o.MMDBURL, C.Path.MMDB()); err != nil {
 				return fmt.Errorf("can't download MMDB: %s", err.Error())
 			}
 		}
@@ -247,13 +221,17 @@ func InitGeoIP() error {
 	return nil
 }
 
-func InitASN() error {
-	asnEnable.Store(true)
+func InitASN() error { return CurrentOptions().InitASN() }
+
+func (o Options) InitASN() error {
+	if o.Usage != nil {
+		o.Usage.asn.Store(true)
+	}
 	initASNMutex.Lock()
 	defer initASNMutex.Unlock()
 	if _, err := os.Stat(C.Path.ASN()); os.IsNotExist(err) {
 		log.Infoln("Can't find ASN.mmdb, start download")
-		if err := downloadToPath(ASNUrl(), C.Path.ASN()); err != nil {
+		if err := o.downloadToPath(o.ASNURL, C.Path.ASN()); err != nil {
 			return fmt.Errorf("can't download ASN.mmdb: %s", err.Error())
 		}
 		log.Infoln("Download ASN.mmdb finish")
@@ -268,7 +246,7 @@ func InitASN() error {
 			if err := os.Remove(C.Path.ASN()); err != nil {
 				return fmt.Errorf("can't remove invalid ASN: %s", err.Error())
 			}
-			if err := downloadToPath(ASNUrl(), C.Path.ASN()); err != nil {
+			if err := o.downloadToPath(o.ASNURL, C.Path.ASN()); err != nil {
 				return fmt.Errorf("can't download ASN: %s", err.Error())
 			}
 		}
@@ -278,13 +256,13 @@ func InitASN() error {
 }
 
 func GeoIpEnable() bool {
-	return geoIpEnable.Load()
+	return CurrentOptions().Usage.geoIP.Load()
 }
 
 func GeoSiteEnable() bool {
-	return geoSiteEnable.Load()
+	return CurrentOptions().Usage.geoSite.Load()
 }
 
 func ASNEnable() bool {
-	return asnEnable.Load()
+	return CurrentOptions().Usage.asn.Load()
 }

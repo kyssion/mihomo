@@ -46,7 +46,7 @@ func TestDownloadToPathWithWritesAtomicallyAndRejectsHTTPError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := downloadToPathWith(context.Background(), server.URL+"/fail", target); err == nil {
+	if err := CurrentOptions().downloadToPathWith(context.Background(), server.URL+"/fail", target); err == nil {
 		t.Fatal("expected HTTP error status to fail")
 	}
 	got, err := os.ReadFile(target)
@@ -57,7 +57,7 @@ func TestDownloadToPathWithWritesAtomicallyAndRejectsHTTPError(t *testing.T) {
 		t.Fatalf("failed download must keep old file, got %q", string(got))
 	}
 
-	if err := downloadToPathWith(context.Background(), server.URL+"/ok", target); err != nil {
+	if err := CurrentOptions().downloadToPathWith(context.Background(), server.URL+"/ok", target); err != nil {
 		t.Fatalf("download failed: %v", err)
 	}
 	got, err = os.ReadFile(target)
@@ -92,7 +92,7 @@ func TestDownloadToPathFallsBackToDirectWhenTunnelFails(t *testing.T) {
 	t.Cleanup(tunnel.OnSuspend)
 
 	target := filepath.Join(t.TempDir(), "geoip.metadb")
-	if err := downloadToPath(server.URL, target); err != nil {
+	if err := CurrentOptions().downloadToPath(server.URL, target); err != nil {
 		t.Fatalf("expected direct fallback to succeed: %v", err)
 	}
 	if fake.calls.Load() == 0 {

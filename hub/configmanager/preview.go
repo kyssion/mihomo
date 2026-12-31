@@ -171,9 +171,6 @@ func (m *Manager) ApplyTemporary(id, path string, data []byte, apply Applier) er
 	if err := apply(data, svc); err != nil {
 		return err
 	}
-	m.rememberResolved(data, svc)
-	m.mu.Lock()
-	m.resolveOnResume = false
-	m.mu.Unlock()
+	m.SetTemporaryConfig(data)
 	return nil
 }

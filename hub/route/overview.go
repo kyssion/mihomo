@@ -610,8 +610,8 @@ func buildHealthReport() HealthReport {
 	}
 	report.RuleCheck = ruleCheck
 	if raw.DNS.Enable && !dnsRunning && !paused {
-		addWarning("warning", "dns", "DNS 解析器未初始化",
-			"DNS 已在配置中启用，但当前解析器未就绪，请检查 DNS 配置或查看日志", "dns", "#/dns", nil)
+		addWarning("warning", "dns", "DNS 尚未就绪",
+			"请检查 DNS 解析器、TCP 和 UDP 监听端口及启动日志", "dns", "#/dns", nil)
 	}
 
 	// Security diagnostics: control plane exposure and API authentication.

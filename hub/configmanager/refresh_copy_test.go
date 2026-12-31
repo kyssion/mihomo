@@ -158,3 +158,35 @@ func TestLegacySharedFileRequiresSeparatePathBeforeEdit(t *testing.T) {
 		t.Fatalf("shared original changed: %v", err)
 	}
 }
+
+func TestConcurrentSourceCreation(t *testing.T) {
+	m, _ := setupPhase3Manager(t, phase3LocalYAML)
+	start := make(chan struct{})
+	type result struct {
+		path string
+		err  error
+	}
+	results := make(chan result, 2)
+	for _, path := range []string{"a.yaml", "b.yaml"} {
+		go func(path string) {
+			<-start
+			src := config.ConfigSource{Name: "same", Type: config.ConfigSourceLocal, Path: path}
+			results <- result{path, m.CreateSource(context.Background(), src, false)}
+		}(path)
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || !errors.Is(second.err, ErrSourceExists) {
+		t.Fatalf("expected one conflict: %v / %v", first.err, second.err)
+	}
+	disk, err := config.LoadServiceConfig(m.ServicePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src, ok := disk.FindSource("same"); !ok || src.Path != first.path {
+		t.Fatalf("winner overwritten: %+v", src)
+	}
+}

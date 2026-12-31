@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/configmanager"
 	RW "github.com/metacubex/mihomo/rules/wrapper"
@@ -251,69 +250,63 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ruleMutationMu.Lock()
-	defer ruleMutationMu.Unlock()
-
-	rules := tunnel.Rules()
-	subRules := tunnel.SubRules()
 	updateCount := len(update.Rules)
-	for index := range update.Rules {
-		if index < 0 || index >= len(rules) {
-			render.Status(r, http.StatusBadRequest)
-			err := fmt.Errorf("rule index %d is out of range", index)
-			render.JSON(w, r, newError(err.Error()))
-			recordAudit(r, "rule", "rule.disable", "rules", "规则索引越界", err)
-			return
-		}
+	for _, items := range update.SubRules {
+		updateCount += len(items)
 	}
-	for group, groupUpdates := range update.SubRules {
-		items, ok := subRules[group]
-		if !ok {
-			render.Status(r, http.StatusBadRequest)
-			err := fmt.Errorf("sub-rule group %q not found", group)
-			render.JSON(w, r, newError(err.Error()))
-			recordAudit(r, "rule", "rule.disable", "rules", "子规则组不存在", err)
-			return
-		}
-		for index := range groupUpdates {
-			if index < 0 || index >= len(items) {
-				render.Status(r, http.StatusBadRequest)
-				err := fmt.Errorf("sub-rule %s[%d] index is out of range", group, index)
-				render.JSON(w, r, newError(err.Error()))
-				recordAudit(r, "rule", "rule.disable", "rules", "子规则索引越界", err)
-				return
+	var invalid bool
+	var rules []constant.Rule
+	var subRules map[string][]constant.Rule
+	prepare := func() ([]string, error) {
+		rules, subRules = tunnel.Rules(), tunnel.SubRules()
+		invalid = true
+		for index := range update.Rules {
+			if index < 0 || index >= len(rules) {
+				return nil, fmt.Errorf("rule index %d is out of range", index)
 			}
 		}
-		updateCount += len(groupUpdates)
-	}
-
-	if updateCount != 0 {
-		// Compute the persisted key set before mutating runtime state so a
-		// persistence failure does not leave memory and service.yaml diverged.
-		keys := collectDisabledRuleKeys(rules, subRules, update)
-		if m := configmanager.Current(); m != nil {
-			if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
-				svc.DisabledRules = keys
-			}); err != nil {
-				render.Status(r, http.StatusInternalServerError)
-				render.JSON(w, r, newError(err.Error()))
-				recordAudit(r, "rule", "rule.disable", "rules", "持久化规则禁用状态失败", err)
-				return
+		for group, changes := range update.SubRules {
+			items, ok := subRules[group]
+			if !ok {
+				return nil, fmt.Errorf("sub-rule group %q not found", group)
 			}
-		}
-		for index, disabled := range update.Rules {
-			if ruleWrapper, ok := rules[index].(constant.RuleWrapper); ok {
-				ruleWrapper.SetDisabled(disabled)
-			}
-		}
-		for group, groupUpdates := range update.SubRules {
-			items := subRules[group]
-			for index, disabled := range groupUpdates {
-				if ruleWrapper, ok := items[index].(constant.RuleWrapper); ok {
-					ruleWrapper.SetDisabled(disabled)
+			for index := range changes {
+				if index < 0 || index >= len(items) {
+					return nil, fmt.Errorf("sub-rule %s[%d] index is out of range", group, index)
 				}
 			}
 		}
+		invalid = false
+		return collectDisabledRuleKeys(rules, subRules, update), nil
+	}
+	publish := func() {
+		for index, disabled := range update.Rules {
+			if rw, ok := rules[index].(constant.RuleWrapper); ok {
+				rw.SetDisabled(disabled)
+			}
+		}
+		for group, changes := range update.SubRules {
+			for index, disabled := range changes {
+				if rw, ok := subRules[group][index].(constant.RuleWrapper); ok {
+					rw.SetDisabled(disabled)
+				}
+			}
+		}
+	}
+	if updateCount == 0 {
+		_, err = prepare()
+	} else {
+		err = editDisabledRules(prepare, publish)
+	}
+	if err != nil {
+		status, detail := http.StatusInternalServerError, "持久化规则禁用状态失败"
+		if invalid {
+			status, detail = http.StatusBadRequest, "规则索引或分组无效"
+		}
+		render.Status(r, status)
+		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "rule", "rule.disable", "rules", detail, err)
+		return
 	}
 
 	detail := "更新规则启用/禁用状态"
@@ -324,31 +317,39 @@ func disableRules(w http.ResponseWriter, r *http.Request) {
 	render.NoContent(w, r)
 }
 
-// resetDisabledRules re-enables all rules and clears persisted disabled keys.
-func resetDisabledRules(w http.ResponseWriter, r *http.Request) {
+func editDisabledRules(prepare func() ([]string, error), publish func()) error {
 	ruleMutationMu.Lock()
 	defer ruleMutationMu.Unlock()
 	if m := configmanager.Current(); m != nil {
-		if err := m.UpdateServiceOverrides(func(svc *config.ServiceConfig) {
-			svc.DisabledRules = nil
-		}); err != nil {
-			render.Status(r, http.StatusInternalServerError)
-			render.JSON(w, r, newError(err.Error()))
-			recordAudit(r, "rule", "rule.enable-all", "rules", "清除持久化禁用状态失败", err)
-			return
-		}
+		return m.EditDisabledRules(prepare, publish)
 	}
-	for _, rule := range tunnel.Rules() {
-		if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
-			ruleWrapper.SetDisabled(false)
-		}
+	if _, err := prepare(); err != nil {
+		return err
 	}
-	for _, group := range tunnel.SubRules() {
-		for _, rule := range group {
-			if ruleWrapper, ok := rule.(constant.RuleWrapper); ok {
-				ruleWrapper.SetDisabled(false)
+	publish()
+	return nil
+}
+
+// resetDisabledRules re-enables all rules and clears persisted disabled keys.
+func resetDisabledRules(w http.ResponseWriter, r *http.Request) {
+	err := editDisabledRules(func() ([]string, error) { return nil, nil }, func() {
+		enable := func(rules []constant.Rule) {
+			for _, rule := range rules {
+				if rw, ok := rule.(constant.RuleWrapper); ok {
+					rw.SetDisabled(false)
+				}
 			}
 		}
+		enable(tunnel.Rules())
+		for _, group := range tunnel.SubRules() {
+			enable(group)
+		}
+	})
+	if err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		recordAudit(r, "rule", "rule.enable-all", "rules", "清除持久化禁用状态失败", err)
+		return
 	}
 	recordAudit(r, "rule", "rule.enable-all", "rules", "启用全部规则并清除持久化禁用状态", nil)
 	render.NoContent(w, r)

@@ -15,7 +15,11 @@ import (
 	"golang.org/x/exp/slices"
 )
 
+// GeoRules builds matchers using a single configuration snapshot.
+type GeoRules struct{ Options geodata.Options }
+
 type GEOIP struct {
+	options geodata.Options
 	Base
 	country     string
 	adapter     string
@@ -49,7 +53,7 @@ func (g *GEOIP) Match(metadata *C.Metadata, helper C.RuleMatchHelper) (bool, str
 		return g.isLan(ip), g.adapter
 	}
 
-	if geodata.GeodataMode() {
+	if g.options.Mode {
 		if g.isSourceIP {
 			if slices.Contains(metadata.SrcGeoIP, g.country) {
 				return true, g.adapter
@@ -105,7 +109,7 @@ func (g *GEOIP) MatchIp(ip netip.Addr) bool {
 		return g.isLan(ip)
 	}
 
-	if geodata.GeodataMode() {
+	if g.options.Mode {
 		matcher, err := g.getIPMatcher()
 		if err != nil {
 			return false
@@ -131,7 +135,7 @@ func (g dnsFallbackFilter) MatchIp(ip netip.Addr) bool {
 		return !g.isLan(ip)
 	}
 
-	if geodata.GeodataMode() {
+	if g.options.Mode {
 		matcher, err := g.getIPMatcher()
 		if err != nil {
 			return false
@@ -172,14 +176,14 @@ func (g *GEOIP) GetCountry() string {
 }
 
 func (g *GEOIP) GetIPMatcher() (router.IPMatcher, error) {
-	if geodata.GeodataMode() {
+	if g.options.Mode {
 		return g.getIPMatcher()
 	}
 	return nil, errors.New("not geodata mode")
 }
 
 func (g *GEOIP) getIPMatcher() (router.IPMatcher, error) {
-	geoIPMatcher, err := geodata.LoadGeoIPMatcher(g.country)
+	geoIPMatcher, err := g.options.LoadGeoIPMatcher(g.country)
 	if err != nil {
 		return nil, fmt.Errorf("[GeoIP] %w", err)
 	}
@@ -200,9 +204,14 @@ func (g *GEOIP) GetRecodeSize() int {
 }
 
 func NewGEOIP(country string, adapter string, isSrc, noResolveIP bool) (*GEOIP, error) {
+	return GeoRules{Options: geodata.CurrentOptions()}.NewGEOIP(country, adapter, isSrc, noResolveIP)
+}
+
+func (r GeoRules) NewGEOIP(country string, adapter string, isSrc, noResolveIP bool) (*GEOIP, error) {
 	country = strings.ToLower(country)
 
 	geoip := &GEOIP{
+		options:     r.Options,
 		Base:        Base{},
 		country:     country,
 		adapter:     adapter,
@@ -214,12 +223,12 @@ func NewGEOIP(country string, adapter string, isSrc, noResolveIP bool) (*GEOIP, 
 		return geoip, nil
 	}
 
-	if err := geodata.InitGeoIP(); err != nil {
+	if err := r.Options.InitGeoIP(); err != nil {
 		log.Errorln("can't initial GeoIP: %s", err)
 		return nil, err
 	}
 
-	if geodata.GeodataMode() {
+	if r.Options.Mode {
 		geoIPMatcher, err := geoip.getIPMatcher() // test load
 		if err != nil {
 			return nil, err

@@ -157,7 +157,10 @@ func (m *Manager) CopyLocalSource(ctx context.Context, from string, dst config.C
 	dst.Name = strings.TrimSpace(dst.Name)
 	dst.Path = strings.TrimSpace(dst.Path)
 	svc := m.Service()
-	if _, exists := svc.FindSource(dst.Name); exists || dst.Name == "" || dst.Path == "" {
+	if _, exists := svc.FindSource(dst.Name); exists {
+		return ErrSourceExists
+	}
+	if dst.Name == "" || dst.Path == "" {
 		return fmt.Errorf("%w: 请填写新名称和文件路径", ErrInvalidSource)
 	}
 	path := config.ResolveSourcePath(m.homeDir, dst.Path)
@@ -207,6 +210,11 @@ func (m *Manager) WriteSourcePreview(ctx context.Context, name, content string, 
 	defer m.serviceMu.Unlock()
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
+	return m.writeSourceLocked(ctx, name, content, apply, id)
+}
+
+// The caller holds serviceMu and applyMu across the whole read-modify-write.
+func (m *Manager) writeSourceLocked(ctx context.Context, name, content string, apply bool, id string) (*SourceContent, bool, error) {
 	if id != "" {
 		p, err := m.takePreview(id, "payload", "")
 		if err != nil {

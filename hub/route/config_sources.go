@@ -601,6 +601,12 @@ func updateConfigSource(w http.ResponseWriter, r *http.Request) {
 	case copyFrom != "":
 		action, detail = "config-source.copy", "复制本地配置源 "+copyFrom
 		err = m.CopyLocalSource(r.Context(), copyFrom, src, activate)
+	case r.URL.Query().Get("create") == "true":
+		action, detail = "config-source.update", "新增配置源"
+		if activate {
+			action, detail = "config-source.activate", "新增配置源并激活"
+		}
+		err = m.CreateSource(r.Context(), src, activate)
 	case activate:
 		action, detail = "config-source.activate", "保存配置源并激活"
 		err = m.SaveAndActivateSource(r.Context(), src, r.URL.Query().Get("previous"))
@@ -611,7 +617,9 @@ func updateConfigSource(w http.ResponseWriter, r *http.Request) {
 	recordAudit(r, "config-source", action, name, detail, err)
 	if err != nil {
 		status := http.StatusBadRequest
-		if activate && !errors.Is(err, configmanager.ErrInvalidSource) {
+		if errors.Is(err, configmanager.ErrSourceExists) {
+			status = http.StatusConflict
+		} else if activate && !errors.Is(err, configmanager.ErrInvalidSource) {
 			status = http.StatusBadGateway
 		}
 		render.Status(r, status)

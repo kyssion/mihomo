@@ -343,7 +343,7 @@ func TestResumeBusyPortAndRetry(t *testing.T) {
 				if err := PatchGeneral(func(g *config.General) { g.IPv6 = true }); err != nil {
 					t.Fatal(err)
 				}
-				if SnapshotGeneral().MixedPort != port {
+				if SnapshotGeneral().MixedPort != port || GetGeneral().MixedPort != port {
 					t.Fatal("unrelated patch lost failed port")
 				}
 			} else if err == nil || !status.Paused || status.Enabled {
@@ -361,4 +361,71 @@ func TestResumeBusyPortAndRetry(t *testing.T) {
 			assertPortListening(t, port, true)
 		})
 	}
+}
+
+func setupPausedDNS(t *testing.T, port int, addr string) {
+	t.Helper()
+	SetProxyEnabledInitial(false)
+	t.Cleanup(func() {
+		_ = SetProxyEnabled(false)
+		SetProxyEnabledInitial(true)
+		mux.Lock()
+		currentConfig = nil
+		mux.Unlock()
+	})
+	raw := fmt.Sprintf("port: %d\nlog-level: silent\ndns:\n  enable: true\n  listen: %s\n  nameserver: [127.0.0.1:1]\nrules: ['MATCH,DIRECT']\n", port, addr)
+	cfg, err := config.ParseWithService([]byte(raw), config.DefaultServiceConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ApplyConfig(cfg, true)
+}
+
+func TestFailedResumeReleasesDNS(t *testing.T) {
+	busy, _ := reserveMixedPort(t)
+	tcp, udp := reserveMixedPort(t)
+	addr := tcp.Addr().String()
+	tcp.Close()
+	udp.Close()
+	setupPausedDNS(t, busy.Addr().(*net.TCPAddr).Port, addr)
+	for i := 0; i < 5; i++ {
+		if err := SetProxyEnabled(true); err == nil || !ProxyPaused() {
+			t.Fatalf("resume failed to pause: %v", err)
+		}
+		if _, _, _, ready := NetworkState(); ready {
+			t.Fatal("DNS reported ready while paused")
+		}
+		tcp, err := net.Listen("tcp4", addr)
+		if err != nil {
+			t.Fatalf("TCP leaked on attempt %d: %v", i, err)
+		}
+		tcp.Close()
+		udp, err := net.ListenPacket("udp4", addr)
+		if err != nil {
+			t.Fatalf("UDP leaked on attempt %d: %v", i, err)
+		}
+		udp.Close()
+	}
+}
+
+func TestDNSStatusAndRetry(t *testing.T) {
+	tcp, udp := reserveMixedPort(t)
+	addr := tcp.Addr().String()
+	setupPausedDNS(t, freePort(t), addr)
+	check := func(failed int) {
+		t.Helper()
+		if err := SetProxyEnabled(true); err != nil {
+			t.Fatal(err)
+		}
+		status := GetProxyStatus()
+		_, _, _, ready := NetworkState()
+		if len(status.Failed) != failed || ready != (failed == 0) || (failed > 0 && status.Status != "partial") {
+			t.Fatalf("DNS ready=%v status=%+v, want %d failed", ready, status, failed)
+		}
+	}
+	check(2)
+	tcp.Close()
+	check(1)
+	udp.Close()
+	check(0)
 }

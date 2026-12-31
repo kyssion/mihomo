@@ -45,8 +45,15 @@ func GetProxyStatus() ProxyStatus {
 }
 
 func proxyStatusLocked() ProxyStatus {
+	if currentConfig == nil {
+		return listenerStatusLocked(nil)
+	}
+	return listenerStatusLocked(currentConfig.General)
+}
+
+func listenerStatusLocked(g *config.General) ProxyStatus {
 	status := ProxyStatus{Enabled: !proxyPaused, Paused: proxyPaused, Status: "ok"}
-	if proxyPaused || currentConfig == nil || currentConfig.General == nil {
+	if proxyPaused || g == nil {
 		return status
 	}
 	add := func(name string, ready bool) {
@@ -61,7 +68,6 @@ func proxyStatusLocked() ProxyStatus {
 			add(fmt.Sprintf("%s:%d", name, requested), requested == actual)
 		}
 	}
-	g := currentConfig.General
 	ports := listener.GetPorts()
 	port("HTTP", g.Port, ports.Port)
 	port("SOCKS", g.SocksPort, ports.SocksPort)
@@ -88,11 +94,18 @@ func proxyStatusLocked() ProxyStatus {
 			add(network+"/"+t.Address, listener.TunnelListening(t, network))
 		}
 	}
+	// A working DNS server cannot compensate for a failed proxy ingress.
+	proxyReady, proxyFailed := len(status.Ready), len(status.Failed)
+	if addr := dnsListenAddress(); addr != "" {
+		tcp, udp := dns.ListenerStatus(addr)
+		add("DNS/TCP "+addr, tcp)
+		add("DNS/UDP "+addr, udp)
+	}
 	sort.Strings(status.Ready)
 	sort.Strings(status.Failed)
 	if len(status.Failed) > 0 {
 		status.Status = "partial"
-		if len(status.Ready) == 0 {
+		if len(status.Ready) == 0 || (proxyFailed > 0 && proxyReady == 0) {
 			status.Status = "error"
 		}
 	}
@@ -152,6 +165,8 @@ func resumeProxyLocked() error {
 		loadProvider(cfg.Providers, true)
 		loadProvider(cfg.RuleProviders, true)
 		updateNTP(cfg.NTP)
+	} else if dnsListenAddress() != "" {
+		startDNSListeners(cfg.DNS)
 	}
 	updateListeners(cfg.General, cfg.Listeners, true)
 	updateTun(cfg.General)
@@ -204,9 +219,14 @@ func RestoreGeneral(before *config.General) error {
 	if restored == nil {
 		return errors.New("empty general snapshot")
 	}
-	return PatchGeneral(func(current *config.General) {
-		*current = *restored
-	})
+	mux.Lock()
+	defer mux.Unlock()
+	if currentConfig == nil {
+		return errors.New("configuration is not initialized")
+	}
+	applyListenerPatchLocked(restored)
+	commitGeneralPatchLocked(restored)
+	return nil
 }
 
 // PatchGeneral mutates the effective general configuration, applies runtime
@@ -218,18 +238,37 @@ func PatchGeneral(patch func(general *config.General)) error {
 	if currentConfig == nil || currentConfig.General == nil {
 		return errors.New("configuration is not initialized")
 	}
+	before := currentConfig.General
+	previous := proxyStatusLocked()
 	general := getGeneralRuntime()
-	if proxyPaused || len(proxyStatusLocked().Failed) > 0 {
+	if proxyPaused || len(previous.Failed) > 0 {
 		// A failed bind must not erase the desired port on unrelated patches.
 		applyPausedGeneral(general, currentConfig.General)
 	}
 	patch(general)
-	applyGeneralPatchLocked(general)
+	applyListenerPatchLocked(general)
+	// An unrelated edit may leave an existing failed listener unchanged.
+	// Newly failed listeners must prevent persistence of the entire patch.
+	for _, name := range listenerStatusLocked(general).Failed {
+		if i := sort.SearchStrings(previous.Failed, name); i < len(previous.Failed) && previous.Failed[i] == name {
+			continue
+		}
+		applyListenerPatchLocked(before)
+		return fmt.Errorf("无法启动监听 %s，请检查端口占用和权限", name)
+	}
+	commitGeneralPatchLocked(general)
 	return nil
 }
 
-func applyGeneralPatchLocked(general *config.General) {
+func applyListenerPatchLocked(general *config.General) {
 	applyListenerSettings(general)
+	if !proxyPaused {
+		recreateListeners(general)
+		updateTun(general)
+	}
+}
+
+func commitGeneralPatchLocked(general *config.General) {
 	if tunnel.IsSniffing() != general.Sniffing {
 		tunnel.SetSniffing(general.Sniffing)
 	}
@@ -255,21 +294,7 @@ func applyGeneralPatchLocked(general *config.General) {
 	updater.SetGeoUpdateInterval(general.GeoUpdateInterval)
 	updater.RegisterGeoUpdater()
 
-	if !proxyPaused {
-		listener.ReCreateHTTP(general.Port, tunnel.Tunnel)
-		listener.ReCreateSocks(general.SocksPort, tunnel.Tunnel)
-		listener.ReCreateRedir(general.RedirPort, tunnel.Tunnel)
-		listener.ReCreateTProxy(general.TProxyPort, tunnel.Tunnel)
-		listener.ReCreateMixed(general.MixedPort, tunnel.Tunnel)
-		listener.ReCreateTun(general.Tun, tunnel.Tunnel)
-		listener.ReCreateShadowSocks(general.ShadowSocksConfig, tunnel.Tunnel)
-		listener.ReCreateVmess(general.VmessConfig, tunnel.Tunnel)
-		listener.ReCreateTuic(general.TuicServer, tunnel.Tunnel)
-	}
-
-	if clone := cloneGeneral(general); clone != nil {
-		currentConfig.General = clone
-	}
+	currentConfig.General = cloneGeneral(general)
 }
 
 func applyPausedGeneral(general, desired *config.General) {

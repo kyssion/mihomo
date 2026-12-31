@@ -164,6 +164,13 @@ func (m *Manager) UpdateProviderConfig(ctx context.Context, kind, name string, r
 	if rawConfig == nil {
 		return nil, false, errors.New("provider config is required")
 	}
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	m.mu.RLock()
 	svc := m.service
 	explicit := m.explicit
@@ -226,5 +233,5 @@ func (m *Manager) UpdateProviderConfig(ctx context.Context, kind, name string, r
 	if err != nil {
 		return nil, false, fmt.Errorf("encode config source YAML: %w", err)
 	}
-	return m.WriteSourceContent(ctx, src.Name, string(out), true)
+	return m.writeSourceLocked(ctx, src.Name, string(out), true, "")
 }

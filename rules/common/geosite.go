@@ -14,9 +14,9 @@ import (
 
 type GEOSITE struct {
 	Base
-	country    string
-	adapter    string
-	recodeSize int
+	country string
+	adapter string
+	options geodata.Options
 }
 
 func (gs *GEOSITE) RuleType() C.RuleType {
@@ -49,7 +49,7 @@ func (gs *GEOSITE) Payload() string {
 }
 
 func (gs *GEOSITE) GetDomainMatcher() (router.DomainMatcher, error) {
-	matcher, err := geodata.LoadGeoSiteMatcher(gs.country)
+	matcher, err := gs.options.LoadGeoSiteMatcher(gs.country)
 	if err != nil {
 		return nil, fmt.Errorf("load GeoSite data error, %w", err)
 	}
@@ -64,12 +64,17 @@ func (gs *GEOSITE) GetRecodeSize() int {
 }
 
 func NewGEOSITE(country string, adapter string) (*GEOSITE, error) {
-	if err := geodata.InitGeoSite(); err != nil {
+	return GeoRules{Options: geodata.CurrentOptions()}.NewGEOSITE(country, adapter)
+}
+
+func (r GeoRules) NewGEOSITE(country string, adapter string) (*GEOSITE, error) {
+	if err := r.Options.InitGeoSite(); err != nil {
 		log.Errorln("can't initial GeoSite: %s", err)
 		return nil, err
 	}
 
 	geoSite := &GEOSITE{
+		options: r.Options,
 		Base:    Base{},
 		country: country,
 		adapter: adapter,

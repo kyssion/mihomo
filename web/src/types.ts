@@ -609,6 +609,8 @@ export interface SourceErrorEntry {
 
 export interface SourceStatus extends ConfigSource {
   active: boolean;
+  pending?: boolean;
+  temporary?: boolean;
   updatedAt?: string;
   checkedAt?: string;
   fromCache?: boolean;
